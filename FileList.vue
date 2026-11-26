@@ -28,7 +28,7 @@ async function lookup() {
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) {
-      status.value = result?.error ?? `本地服务返回 HTTP ${response.status}，没有提供错误说明。`;
+      status.value = result?.error ? `${result.error}（HTTP ${response.status}）` : `本地服务返回 HTTP ${response.status}，没有提供错误说明。`;
       return;
     }
     if (!Array.isArray(result?.files)) {

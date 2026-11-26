@@ -16,7 +16,7 @@ const port = Number(process.env.PORT ?? 3000);
 const providers = new Set(['github.com', 'gitlab.com', 'bitbucket.org']);
 const gitCommand = process.env.REPOLINT_GIT_COMMAND ?? 'git';
 const gitPrefix = process.env.REPOLINT_GIT_PREFIX ? JSON.parse(process.env.REPOLINT_GIT_PREFIX) : [];
-let busy = false;
+const activeScans = new Map();
 
 function repositoryUrl(input) {
   if (typeof input !== 'string' || input.length > 2048) return null;
@@ -117,6 +117,14 @@ function json(response, status, result) {
   response.end(JSON.stringify(result));
 }
 
+function scanBusy(response, url) {
+  response.setHeader('Retry-After', '5');
+  return json(response, 429, {
+    code: 'SCAN_IN_PROGRESS',
+    error: url ? '正在读取另一个仓库，请等待当前扫描完成后再试。' : '正在读取仓库，请等待当前扫描完成后再试。',
+  });
+}
+
 async function serveFrontend(response, path, contentType) {
   let content;
   try {
@@ -139,6 +147,10 @@ const server = createServer(async (request, response) => {
     return json(response, 403, { error: '请从本地地址访问。' });
   }
   if (request.method === 'GET') {
+    if (request.url === '/favicon.ico') {
+      response.writeHead(204);
+      return response.end();
+    }
     if (request.url === '/__debug/repositories') return debugRepositories(response);
     if (request.url === '/' || request.url === '/__debug') {
       return serveFrontend(response, 'index.html', 'text/html; charset=utf-8');
@@ -155,9 +167,6 @@ const server = createServer(async (request, response) => {
   if (request.headers['content-type'] !== 'application/json') {
     return json(response, 415, { error: '请求必须使用 JSON。' });
   }
-  if (busy) return json(response, 429, { error: '正在读取另一个仓库，请稍后重试。' });
-
-  busy = true;
   try {
     const chunks = [];
     let size = 0;
@@ -177,12 +186,20 @@ const server = createServer(async (request, response) => {
     }
     const url = repositoryUrl(input?.url);
     if (!url) return json(response, 400, { error: '请输入 GitHub、GitLab.com 或 Bitbucket 的公开仓库 HTTPS 首页链接。' });
-    return json(response, 200, await listFiles(url, input.report === true));
+    const key = `${url}\u0000${input.report === true ? 'report' : 'files'}`;
+    const current = activeScans.get(key);
+    if (current) return json(response, 200, await current);
+    if (activeScans.size > 0) return scanBusy(response, url);
+    const scan = listFiles(url, input.report === true);
+    activeScans.set(key, scan);
+    try {
+      return json(response, 200, await scan);
+    } finally {
+      activeScans.delete(key);
+    }
   } catch (error) {
     const { status, body } = repositoryError(error);
     return json(response, status, body);
-  } finally {
-    busy = false;
   }
 });
 

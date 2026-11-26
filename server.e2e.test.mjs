@@ -27,14 +27,29 @@ afterEach(() => {
 test('serves both Vue pages and keeps server files private', async () => {
   const { base } = await startServer();
   const [home, debug, serverFile, missingApi] = await Promise.all([
-    fetch(`${base}/`), fetch(`${base}/__debug`), fetch(`${base}/server.mjs`), fetch(`${base}/api/unknown`),
+    fetch(`${base}/`), fetch(`${base}/__debug`), fetch(`${base}/server.mjs`), fetch(`${base}/api/unknown`), fetch(`${base}/favicon.ico`),
   ]);
   assert.equal(home.status, 200);
   assert.equal(debug.status, 200);
   assert.equal(serverFile.status, 404);
   assert.equal(missingApi.status, 404);
+  assert.equal((await fetch(`${base}/favicon.ico`)).status, 204);
   assert.match(await home.text(), /id=['"]app['"]/);
   assert.match(await debug.text(), /id=['"]app['"]/);
+});
+
+test('deduplicates the same scan and rejects a different concurrent scan clearly', async () => {
+  const { base } = await startServer();
+  const first = jsonRequest(base, 'https://github.com/example/fixture');
+  const second = jsonRequest(base, 'https://github.com/example/fixture');
+  const different = jsonRequest(base, 'https://github.com/example/other');
+  const [firstResponse, secondResponse, differentResponse] = await Promise.all([first, second, different]);
+  assert.equal(firstResponse.status, 200);
+  assert.equal(secondResponse.status, 200);
+  assert.equal(differentResponse.status, 429);
+  assert.equal((await differentResponse.json()).code, 'SCAN_IN_PROGRESS');
+  assert.equal(differentResponse.headers.get('retry-after'), '5');
+  assert.deepEqual(await firstResponse.json(), await secondResponse.json());
 });
 
 test('lists a default-commit tree through the HTTP API without running repository code', async () => {

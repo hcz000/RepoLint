@@ -18,7 +18,12 @@ async function scan() {
       body: JSON.stringify({ url: url.value, report: true }),
     });
     raw.value = await response.text();
-    status.value = response.ok ? `扫描完成 · HTTP ${response.status}` : `扫描未完成 · HTTP ${response.status}`;
+    if (response.ok) status.value = `扫描完成 · HTTP ${response.status}`;
+    else {
+      let result;
+      try { result = JSON.parse(raw.value); } catch { result = null; }
+      status.value = `${result?.error ?? '扫描未完成'} · HTTP ${response.status}`;
+    }
   } catch {
     status.value = '未能读取本地扫描接口的响应。';
   } finally {
