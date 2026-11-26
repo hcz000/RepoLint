@@ -14,6 +14,8 @@ const debugConfig = new URL('./debug-repositories.json', import.meta.url);
 const host = '127.0.0.1';
 const port = Number(process.env.PORT ?? 3000);
 const providers = new Set(['github.com', 'gitlab.com', 'bitbucket.org']);
+const gitCommand = process.env.REPOLINT_GIT_COMMAND ?? 'git';
+const gitPrefix = process.env.REPOLINT_GIT_PREFIX ? JSON.parse(process.env.REPOLINT_GIT_PREFIX) : [];
 let busy = false;
 
 function repositoryUrl(input) {
@@ -64,12 +66,12 @@ async function listFiles(url, includeReport) {
     GIT_TERMINAL_PROMPT: '0',
     LC_ALL: 'C',
   };
-  const git = (gitStage, args) => run('git', [
+  const git = (gitStage, args) => run(gitCommand, [...gitPrefix, ...[
     '-c', 'credential.helper=', '-c', 'http.followRedirects=false',
     '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=15',
     '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
     ...args,
-  ], { cwd: workspace, env, timeout: 60_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true }).catch(error => {
+  ]], { cwd: workspace, env, timeout: 60_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true }).catch(error => {
     error.gitStage = gitStage;
     throw error;
   });

@@ -37,3 +37,5 @@ npm start
 `test-fixtures.mjs` 将 `TEST_REPOS.md` 中的案例整理为合成 fixture。测试可用 `import { testFixtures } from './test-fixtures.mjs'` 导入；每条包含 `id`、分类、参考仓库、合成文件和预期结果。参考仓库只是出处，不会被自动克隆。文件默认提供文本 `content`；GBK 样本提供 `bytes`，子模块只提供入口，体积和重定向等边界条件放在 `repository` 中。
 
 运行 `npm test` 离线验收规则、证据链接、脱敏和读取预算。凭据、证书和连接串全部是不可用的合成值；重定向案例不改变当前拒绝重定向的行为。
+
+`npm test` 还会运行 HTTP 端到端测试：使用本地假 Git 验证页面、接口、默认提交文件树和错误边界，不访问外部仓库。GitHub 网络冒烟测试默认不运行；网络可用时显式执行 `npm run test:network`。该测试只访问 `octocat/Hello-World` 的公开文件树，不发送凭据；若 GitHub 不可达，会验证为已知网络错误分类，而不是让默认测试失败。
