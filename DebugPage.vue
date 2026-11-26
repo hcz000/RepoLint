@@ -15,7 +15,7 @@ async function scan() {
   try {
     const response = await fetch('/api/files', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: url.value }),
+      body: JSON.stringify({ url: url.value, report: true }),
     });
     raw.value = await response.text();
     status.value = response.ok ? `扫描完成 · HTTP ${response.status}` : `扫描未完成 · HTTP ${response.status}`;
@@ -63,7 +63,7 @@ onMounted(loadRepositories);
         </select>
       </section>
       <section aria-labelledby='raw-title'>
-        <h2 id='raw-title'>原始扫描响应</h2>
+        <h2 id='raw-title'>原始结构化响应（已脱敏）</h2>
         <pre id='raw' tabindex='0' v-text='raw'></pre>
       </section>
     </div>

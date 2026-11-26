@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { repositoryError } from './repository-error.mjs';
+import { collectScanInput, remoteReader } from './scan-input.mjs';
+import { buildReport, safePath } from './scan-report.mjs';
 
 const run = promisify(execFile);
 const dist = new URL('./dist/', import.meta.url);
@@ -48,7 +50,7 @@ async function debugRepositories(response) {
   }
 }
 
-async function listFiles(url) {
+async function listFiles(url, includeReport) {
   const parent = resolve(tmpdir());
   const workspace = resolve(await mkdtemp(join(parent, 'repolint-')));
   if (dirname(workspace) !== parent || !workspace.startsWith(join(parent, 'repolint-'))) {
@@ -79,16 +81,25 @@ async function listFiles(url) {
       '--no-recurse-submodules', '--template=', '--', url, repository,
     ]);
     if (clone.stderr.includes('You appear to have cloned an empty repository.')) {
-      return { commit: null, files: [] };
+      const result = { commit: null, files: [] };
+      if (includeReport) result.report = buildReport([], await collectScanInput([], null), { repository: url });
+      return result;
     }
     const head = await git('rev-parse', ['-C', repository, 'rev-parse', '--verify', 'HEAD']);
     const commit = head.stdout.trim();
     const { stdout } = await git('ls-tree', ['-C', repository, 'ls-tree', '-rz', '--full-tree', commit]);
-    const files = stdout.split('\0').filter(Boolean).map(entry => {
+    const entries = stdout.split('\0').filter(Boolean).map(entry => {
       const separator = entry.indexOf('\t');
-      return { path: entry.slice(separator + 1), submodule: entry.startsWith('160000 ') };
+      const [mode, , oid] = entry.slice(0, separator).split(' ');
+      return { path: entry.slice(separator + 1), submodule: mode === '160000', mode, oid };
     });
-    return { commit, files };
+    const files = entries.map(({ path, submodule }) => ({ path: safePath(path), submodule }));
+    const result = { commit, files };
+    if (includeReport) {
+      const input = await collectScanInput(entries, remoteReader(url, commit));
+      result.report = buildReport(entries, input, { repository: url, commit });
+    }
+    return result;
   } catch (error) {
     readFailed = true;
     throw error;
@@ -164,7 +175,7 @@ const server = createServer(async (request, response) => {
     }
     const url = repositoryUrl(input?.url);
     if (!url) return json(response, 400, { error: '请输入 GitHub、GitLab.com 或 Bitbucket 的公开仓库 HTTPS 首页链接。' });
-    return json(response, 200, await listFiles(url));
+    return json(response, 200, await listFiles(url, input.report === true));
   } catch (error) {
     const { status, body } = repositoryError(error);
     return json(response, status, body);

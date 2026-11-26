@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { collectScanInput, remoteReader, scanLimits } from './scan-input.mjs';
+import { buildReport, sourceLink } from './scan-report.mjs';
+import { repositoryError } from './repository-error.mjs';
+import { testFixtures } from './test-fixtures.mjs';
+
+const commit = '0123456789abcdef0123456789abcdef01234567';
+const repository = 'https://github.com/example/fixture.git';
+const options = { repository, commit };
+const fixtures = new Map(testFixtures.map(fixture => [fixture.id, fixture]));
+const read = async (file, { cap, consume }) => {
+  const bytes = file.bytes ?? Buffer.from(file.content ?? '');
+  consume(Math.min(bytes.length, cap + 1));
+  return bytes.length > cap ? { reason: 'size' } : { bytes };
+};
+const scan = async (files, limits) => buildReport(files, await collectScanInput(files, read, limits), options);
+const codes = result => [...result.findings, ...result.limitations].map(item => item.code);
+
+const checks = {
+  'readme-rst': { lacks: ['DOC-README', 'DOC-START'] },
+  'readme-without-instructions': { has: ['DOC-INSTALL', 'DOC-START'] },
+  'no-runnable-entry': { has: ['DOC-START'] },
+  'ignore-collection': { has: ['DOC-DEPENDENCIES', 'DOC-START'] },
+  'multiple-python-manifests': { has: ['DOC-MANIFESTS'] },
+  'python-without-lock': { has: ['DOC-LOCK'] },
+  'mixed-monorepo': { has: ['DOC-ECOSYSTEMS'], lacks: ['DOC-LOCK'] },
+  'large-lockfile': { complete: 1 },
+  'npm-script-matches-readme': { lacks: ['DOC-NPM-SCRIPT', 'DOC-START'] },
+  'npm-script-missing-from-manifest': { has: ['DOC-NPM-SCRIPT'] },
+  'undocumented-makefile': { has: ['DOC-MAKEFILE'] },
+  'attributes-eol-rules': { has: ['DOC-EOL'] },
+  'no-readme': { has: ['DOC-README'] },
+  'bat-with-posix-alternative': { lacks: ['WIN-02'] },
+  'cmd-with-shell-alternative': { lacks: ['WIN-02'] },
+  'cmd-only-entry': { has: ['WIN-02'] },
+  'remote-powershell': { lacks: ['WIN-02', 'WIN-SCRIPT'] },
+  'ci-powershell': { lacks: ['WIN-02', 'WIN-SCRIPT'] },
+  'powershell-module': { lacks: ['WIN-02', 'WIN-SCRIPT'] },
+  'vbscript': { has: ['WIN-SCRIPT'] },
+  'vbs-in-php-name': { lacks: ['WIN-02', 'WIN-SCRIPT'] },
+  'unicode-cmd-filename': { has: ['WIN-SCRIPT'] },
+  'repeated-batch-path-token': { has: ['PATH-BATCH-RELATIVE'], lacks: ['PATH-HARDCODED'] },
+  'gbk-batch': { complete: 1 },
+  'windows-path-in-tests': { has: ['PATH-TEST'], lacks: ['PATH-HARDCODED'] },
+  'windows-path-parsing': { lacks: ['PATH-HARDCODED', 'PATH-TEST'] },
+  'profile-environment-read': { lacks: ['PATH-HARDCODED'] },
+  'fixed-profile-install-layout': { has: ['PATH-HARDCODED'] },
+  'shared-macos-path': { has: ['PATH-HARDCODED'] },
+  'sandbox-allowlist-path': { has: ['PATH-CONTEXT'], lacks: ['PATH-HARDCODED'] },
+  'overlong-generated-line': { skipped: 'long-line', lacks: ['PATH-HARDCODED'] },
+  'hardcoded-unicode-path': { has: ['PATH-HARDCODED'] },
+  'detector-rules-not-values': { noSecrets: true },
+  'generated-identifier': { skipped: 'generated', noSecrets: true },
+  'locale-data': { noSecrets: true },
+  'synthetic-token-in-tests': { has: ['SEC-TEST'] },
+  'test-certificate-and-key': { has: ['SEC-CERT', 'SEC-TEST'] },
+  'connection-string-in-script': { has: ['SEC-CONNECTION'], lacks: ['PATH-HARDCODED'] },
+  'connection-string-in-tests': { has: ['SEC-TEST'], lacks: ['SEC-CONNECTION'] },
+  'sdk-credential-fields': { noSecrets: true },
+  'github-actions-secret-reference': { noSecrets: true },
+  'tracked-dotenv': { has: ['SEC-DOTENV', 'SEC-EXAMPLE'] },
+  'synthetic-akid-and-bearer': { has: ['SEC-TEST'] },
+  'minified-false-positive': { skipped: 'generated', noSecrets: true },
+  'master-default-branch': { complete: 1 },
+  'medium-repository': { complete: 1 },
+  'submodule-not-expanded': { skipped: 'submodule', complete: 1 },
+};
+
+for (const [id, expected] of Object.entries(checks)) {
+  test(id, async () => {
+    const fixture = fixtures.get(id);
+    const result = await scan(fixture.files);
+    for (const code of expected.has ?? []) assert.ok(codes(result).includes(code), `missing ${code}`);
+    for (const code of expected.lacks ?? []) assert.ok(!codes(result).includes(code), `unexpected ${code}`);
+    if (expected.noSecrets) assert.ok(!codes(result).some(code => code.startsWith('SEC-')));
+    if (expected.skipped) assert.ok(result.coverage.skipped.some(item => item.reason === expected.skipped));
+    if (expected.complete !== undefined) assert.equal(result.coverage.complete, expected.complete);
+  });
+}
+
+test('complete project, score weights and stable deductions', async () => {
+  const files = [
+    { path: 'README.md', content: '# Project\n\nNode.js 22\nInstall via npm ci\nRun npm start' },
+    { path: 'package.json', content: '{"scripts":{"start":"node app.js"}}' },
+    { path: 'package-lock.json', content: '{}' }, { path: 'app.js', content: 'export {};' },
+  ];
+  const result = await scan(files);
+  assert.equal(result.score, 100);
+  assert.equal(result.provisional, false);
+  assert.deepEqual(result.categories.map(category => category.weight), [40, 15, 15, 30]);
+  const findings = (await scan(fixtures.get('cmd-only-entry').files)).findings;
+  assert.equal(findings[0].severity, 'high');
+  const dotenv = fixtures.get('tracked-dotenv').files;
+  const report = await scan(dotenv);
+  assert.deepEqual(await scan(dotenv), report);
+  assert.deepEqual((await scan([...dotenv].reverse())).categories, report.categories);
+  assert.ok(report.categories.every(category => category.score === category.weight - category.deductions.reduce((sum, item) => sum + item.points, 0)));
+  assert.ok(report.categories.flatMap(category => category.deductions).every(deduction => [...report.findings, ...report.limitations].some(item => item.id === deduction.findingId)));
+});
+
+test('locations use actual lines, pin the commit and never invent missing evidence', async () => {
+  const windows = await scan(fixtures.get('unicode-cmd-filename').files);
+  const location = windows.findings.find(item => item.code === 'WIN-SCRIPT').location;
+  assert.match(location.url, new RegExp(`/blob/${commit}/`));
+  assert.ok(location.url.includes('%26'));
+  assert.equal(location.line, 1);
+  const missing = await scan(fixtures.get('no-readme').files);
+  const missingSource = missing.findings.find(item => item.code === 'DOC-README').location;
+  assert.equal(missingSource.path, 'src/main.js');
+  assert.equal(missingSource.context, true);
+  const empty = await scan([]);
+  assert.equal(empty.findings.length, 0);
+  assert.ok(empty.limitations.every(item => !item.location));
+  assert.equal(empty.limitations[0].url, `${repository.slice(0, -4)}/tree/${commit}`);
+  const readme = await scan(fixtures.get('readme-without-instructions').files);
+  assert.ok(readme.findings.every(item => item.location.context));
+  assert.match(sourceLink('https://gitlab.com/a/b.git', commit, 'README.md', 3), /\/-\/blob\/.*#L3$/);
+  assert.match(sourceLink('https://bitbucket.org/a/b.git', commit, 'README.md', 3), /\/src\/.*#lines-3$/);
+});
+
+test('credential samples are never present in serialized reports and repeated findings are bounded', async () => {
+  for (const fixture of testFixtures.filter(item => item.expected.redacted)) {
+    const serialized = JSON.stringify(await scan(fixture.files));
+    assert.doesNotMatch(serialized, /FAKE[_-]TEST|AKIDFAKETEST|BEGIN PRIVATE KEY|mysql:\/\//);
+  }
+  const credentialPath = 'sk-FAKE-TEST-ONLY-MUST-NOT-LEAK.txt';
+  const result = await scan([{ path: credentialPath, content: 'password = "fake_value_123456789"' }]);
+  assert.ok(!JSON.stringify(result).includes(credentialPath));
+  const repeated = fixtures.get('repeated-batch-path-token');
+  const report = await scan(repeated.files);
+  assert.equal(report.findings.filter(item => item.code === 'PATH-BATCH-RELATIVE').length, repeated.expected.visibleCount);
+  assert.deepEqual(report.omittedFindings, [{ code: 'PATH-BATCH-RELATIVE', count: repeated.expected.additionalCount }]);
+});
+
+test('size, aggregate budget, count, binary and timeout omissions are provisional', async () => {
+  const large = fixtures.get('large-lockfile');
+  const result = await scan([...large.files, { path: 'image.png' }, { path: 'src/app.js', content: '1234' }], { ...scanLimits, fileBytes: 20, totalBytes: 21 });
+  assert.equal(result.provisional, true);
+  const reasons = result.coverage.skipped.map(item => item.reason);
+  assert.ok(reasons.includes('size') && reasons.includes('budget') && reasons.includes('binary'));
+  assert.equal((await scan(large.files, { ...scanLimits, files: 0 })).coverage.skipped[0].reason, 'count');
+  assert.equal((await scan(large.files, { ...scanLimits, milliseconds: 0 })).coverage.skipped[0].reason, 'time');
+  assert.equal((await collectScanInput(large.files, async () => { throw new Error('internal details'); })).skipped[0].reason, 'unavailable');
+});
+
+test('remote adapter reads by commit and verifies the exact Git blob without network', async () => {
+  const fixture = fixtures.get('readme-rst').files[0];
+  const bytes = Buffer.from(fixture.content);
+  const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  for (const [repo, rawHost] of [[repository, 'raw.githubusercontent.com'], ['https://gitlab.com/a/b.git', 'gitlab.com'], ['https://bitbucket.org/a/b.git', 'api.bitbucket.org']]) {
+    const loader = remoteReader(repo, commit, async (url, init) => {
+      assert.equal(new URL(url).hostname, rawHost);
+      assert.ok(url.includes(commit));
+      assert.equal(init.redirect, 'error');
+      assert.equal(init.credentials, 'omit');
+      return new Response(bytes);
+    });
+    assert.equal((await collectScanInput([{ ...fixture, oid }], loader)).documents.size, 1);
+    assert.equal((await collectScanInput([{ ...fixture, oid: 'a'.repeat(40) }], loader)).skipped[0].reason, 'integrity');
+    assert.equal((await collectScanInput([{ ...fixture, oid }], loader, { ...scanLimits, fileBytes: 4 })).skipped[0].reason, 'size');
+  }
+});
+
+test('oversized and redirected repository fixtures preserve explicit transport errors', () => {
+  const oversized = fixtures.get('oversized-repository');
+  const moved = fixtures.get('repository-moved');
+  assert.ok(oversized.repository.reportedSizeKiB > scanLimits.totalBytes / 1024);
+  assert.equal(repositoryError({ gitStage: 'ls-tree', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', message: 'stdout maxBuffer length exceeded' }).body.code, 'FILE_LIST_TOO_LARGE');
+  assert.equal(repositoryError({ gitStage: 'clone', stderr: `fatal: The requested URL returned error: ${moved.repository.httpStatus}` }).body.code, 'REMOTE_REDIRECT');
+});
