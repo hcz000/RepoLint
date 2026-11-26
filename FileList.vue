@@ -40,6 +40,7 @@ async function lookup() {
 
 <template>
   <main>
+    <nav aria-label='页面导航'><a href='/__debug'>扫描调试</a></nav>
     <h1>仓库文件清单</h1>
     <p>列出公开 GitHub、GitLab.com 或 Bitbucket 仓库默认分支中已提交的文件。只读取 Git 文件树，不运行仓库代码。</p>
     <form id='lookup' @submit.prevent='lookup'>
@@ -62,6 +63,7 @@ async function lookup() {
 <style scoped>
   :global(:root) { font: 16px system-ui, sans-serif; color: #17233a; background: #f4f7fb; }
   main { max-width: 52rem; margin: 3rem auto; padding: 0 1rem; }
+  nav a { color: #244caa; }
   h1 { margin-bottom: .5rem; }
   p { line-height: 1.6; }
   form, section { padding: 1.25rem; background: white; border: 1px solid #dbe3ef; border-radius: .75rem; }

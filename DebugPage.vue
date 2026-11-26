@@ -48,6 +48,7 @@ onMounted(loadRepositories);
 
 <template>
   <main>
+    <nav aria-label='页面导航'><a href='/'>返回文件清单</a></nav>
     <header>
       <h1>扫描调试</h1>
       <button id='rescan' type='button' :disabled='busy || !url' @click='scan'>重新扫描</button>
@@ -71,6 +72,8 @@ onMounted(loadRepositories);
 
 <style scoped>
   main { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; }
+  nav { margin-bottom: .75rem; }
+  nav a { color: #244caa; }
   header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
   h1, h2 { margin: 0; }
   h2, label { font-size: 1rem; font-weight: 600; }
