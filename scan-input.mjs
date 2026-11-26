@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { adapterForRepository } from './repository-adapters.mjs';
 
 export const scanLimits = { fileBytes: 1024 * 1024, totalBytes: 8 * 1024 * 1024, files: 120, milliseconds: 20_000, lineLength: 16_384 };
 const generated = /(?:^|\/)(?:node_modules|vendor|dist|generated|__generated__|coverage)(?:\/|$)|\.min\.(?:js|css)$/i;
@@ -12,22 +13,24 @@ export function priority(path) {
   return 3;
 }
 
-function rawUrl(repository, commit, path) {
-  const url = new URL(repository);
-  const project = url.pathname.slice(1).replace(/\.git$/, '');
-  const parts = path.split('/');
-  if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\uFFFD'))) return null;
-  const encoded = parts.map(encodeURIComponent).join('/');
-  if (url.hostname === 'github.com') return `https://raw.githubusercontent.com/${project}/${commit}/${encoded}`;
-  if (url.hostname === 'gitlab.com') return `https://gitlab.com/api/v4/projects/${encodeURIComponent(project)}/repository/files/${encodeURIComponent(path)}/raw?ref=${commit}`;
-  return `https://api.bitbucket.org/2.0/repositories/${project}/src/${commit}/${encoded}`;
-}
-
 export function remoteReader(repository, commit, fetchFile = fetch) {
+  const adapter = adapterForRepository(repository);
+  if (!adapter) throw new Error('Unsupported repository provider');
   return async (entry, { cap, signal, consume }) => {
-    const url = rawUrl(repository, commit, entry.path);
+    const url = adapter.rawUrl(repository, commit, entry.path);
     if (!url) return { reason: 'unavailable' };
-    const response = await fetchFile(url, { signal, redirect: 'error', credentials: 'omit' });
+    const options = { signal, redirect: 'error', credentials: 'omit' };
+    let response = await fetchFile(url, { ...options, redirect: adapter.rawRedirectOrigin ? 'manual' : 'error' });
+    if (adapter.rawRedirectOrigin && [301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      if (!location) return { reason: 'unavailable' };
+      const target = new URL(location, url);
+      if (target.origin !== adapter.rawRedirectOrigin || target.username || target.password || target.pathname !== new URL(url).pathname) {
+        return { reason: 'unavailable' };
+      }
+      response = await fetchFile(target.href, options);
+    }
     if (!response.ok || !response.body) {
       await response.body?.cancel();
       return { reason: 'unavailable' };

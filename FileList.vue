@@ -51,7 +51,7 @@ async function lookup() {
   <main>
     <nav aria-label='页面导航'><a href='/__debug'>扫描调试</a></nav>
     <h1>仓库文件清单</h1>
-    <p>列出公开 GitHub、GitLab.com 或 Bitbucket 仓库默认分支中已提交的文件。只读取 Git 文件树，不运行仓库代码。</p>
+    <p>静态扫描 GitHub、GitLab.com、Bitbucket 或 Gitee 公开仓库默认分支的最新提交，不运行仓库代码。</p>
     <form id='lookup' @submit.prevent='lookup'>
       <label for='url'>公开仓库 HTTPS 链接</label>
       <div class='controls'>

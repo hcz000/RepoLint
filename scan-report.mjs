@@ -1,3 +1,5 @@
+import { adapterForRepository } from './repository-adapters.mjs';
+
 const version = '1.0.0';
 const categories = [
   ['documentation', '接手资料完整度', 40], ['windows', 'Windows 兼容性', 15],
@@ -35,15 +37,10 @@ export function safePath(path) {
 }
 
 export function sourceLink(repository, commit, path, line) {
-  if (!repository || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit ?? '')) return null;
-  const root = repository.replace(/\.git$/, '');
-  const host = new URL(root).hostname;
-  const tree = host === 'gitlab.com' ? '/-/tree/' : host === 'bitbucket.org' ? '/src/' : '/tree/';
-  const blob = host === 'gitlab.com' ? '/-/blob/' : host === 'bitbucket.org' ? '/src/' : '/blob/';
-  if (!path) return `${root}${tree}${commit}`;
-  const parts = path.split('/');
-  if (safePath(path) !== path || parts.some(part => !part || part === '.' || part === '..' || part.includes('\uFFFD'))) return null;
-  return `${root}${blob}${commit}/${parts.map(encodeURIComponent).join('/')}${host === 'bitbucket.org' ? '#lines-' : '#L'}${line}`;
+  const adapter = repository && adapterForRepository(repository);
+  if (!adapter) return null;
+  if (path && safePath(path) !== path) return null;
+  return adapter.sourceLink(repository, commit, path, line);
 }
 
 export function buildReport(entries, input, { repository = null, commit = null } = {}) {

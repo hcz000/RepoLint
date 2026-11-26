@@ -74,6 +74,13 @@ test('rejects invalid input and reports the exact validation class', async () =>
   assert.match((await malformed.json()).error, /JSON/);
 });
 
+test('accepts Gitee repository links through the file list API', async () => {
+  const { base } = await startServer();
+  const response = await jsonRequest(base, 'https://gitee.com/example/fixture.git');
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).files[0].path, 'README.md');
+});
+
 test('does not leak raw file content in the report-shaped response path', async () => {
   const { base } = await startServer();
   const response = await jsonRequest(base, 'https://github.com/example/fixture');

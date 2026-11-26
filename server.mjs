@@ -7,27 +7,19 @@ import { promisify } from 'node:util';
 import { repositoryError } from './repository-error.mjs';
 import { collectScanInput, remoteReader } from './scan-input.mjs';
 import { buildReport, safePath } from './scan-report.mjs';
+import { normalizeRepositoryUrl } from './repository-adapters.mjs';
 
 const run = promisify(execFile);
 const dist = new URL('./dist/', import.meta.url);
 const debugConfig = new URL('./debug-repositories.json', import.meta.url);
 const host = '127.0.0.1';
 const port = Number(process.env.PORT ?? 3000);
-const providers = new Set(['github.com', 'gitlab.com', 'bitbucket.org']);
 const gitCommand = process.env.REPOLINT_GIT_COMMAND ?? 'git';
 const gitPrefix = process.env.REPOLINT_GIT_PREFIX ? JSON.parse(process.env.REPOLINT_GIT_PREFIX) : [];
 const activeScans = new Map();
 
 function repositoryUrl(input) {
-  if (typeof input !== 'string' || input.length > 2048) return null;
-  const match = /^https:\/\/([^/]+)\/([\w.-]+(?:\/[\w.-]+)*)\/?$/i.exec(input.trim());
-  if (!match) return null;
-  const provider = match[1].toLowerCase();
-  const parts = match[2].replace(/\.git$/, '').split('/');
-  if (!providers.has(provider) || parts.length < 2 ||
-      (provider !== 'gitlab.com' && parts.length !== 2) ||
-      !parts.every(part => /^[\w][\w.-]*$/.test(part))) return null;
-  return `https://${provider}/${parts.join('/')}.git`;
+  return normalizeRepositoryUrl(input)?.repository ?? null;
 }
 
 async function debugRepositories(response) {
@@ -185,7 +177,7 @@ const server = createServer(async (request, response) => {
       return json(response, 400, { error: '无法读取请求。' });
     }
     const url = repositoryUrl(input?.url);
-    if (!url) return json(response, 400, { error: '请输入 GitHub、GitLab.com 或 Bitbucket 的公开仓库 HTTPS 首页链接。' });
+    if (!url) return json(response, 400, { error: '请输入 GitHub、GitLab.com、Bitbucket 或 Gitee 的公开仓库 HTTPS 首页链接。' });
     const key = `${url}\u0000${input.report === true ? 'report' : 'files'}`;
     const current = activeScans.get(key);
     if (current) return json(response, 200, await current);

@@ -149,11 +149,11 @@ test('remote adapter reads by commit and verifies the exact Git blob without net
   const fixture = fixtures.get('readme-rst').files[0];
   const bytes = Buffer.from(fixture.content);
   const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
-  for (const [repo, rawHost] of [[repository, 'raw.githubusercontent.com'], ['https://gitlab.com/a/b.git', 'gitlab.com'], ['https://bitbucket.org/a/b.git', 'api.bitbucket.org']]) {
+  for (const [repo, rawHost] of [[repository, 'raw.githubusercontent.com'], ['https://gitlab.com/a/b.git', 'gitlab.com'], ['https://bitbucket.org/a/b.git', 'api.bitbucket.org'], ['https://gitee.com/a/b.git', 'gitee.com']]) {
     const loader = remoteReader(repo, commit, async (url, init) => {
       assert.equal(new URL(url).hostname, rawHost);
       assert.ok(url.includes(commit));
-      assert.equal(init.redirect, 'error');
+      assert.equal(init.redirect, rawHost === 'gitee.com' ? 'manual' : 'error');
       assert.equal(init.credentials, 'omit');
       return new Response(bytes);
     });
