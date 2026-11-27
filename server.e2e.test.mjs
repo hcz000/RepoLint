@@ -68,6 +68,30 @@ test('serves both Vue pages and keeps server files private', async () => {
   assert.match(await debug.text(), /id=['"]app['"]/);
 });
 
+test('AI is opt-in and only accepts a server-issued snapshot', async () => {
+  const endpoint = (base, input) => fetch(`${base}/api/ai-review`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+  const disabled = await startServer({ REPOLINT_AI_PROVIDER: '', REPOLINT_AI_MODEL: '', REPOLINT_AI_API_KEY: '', REPOLINT_AI_URL: '' });
+  const unavailable = await endpoint(disabled.base, {});
+  assert.equal(unavailable.status, 503);
+  assert.equal((await unavailable.json()).code, 'AI_NOT_CONFIGURED');
+  const enabled = await startServer({ REPOLINT_AI_PROVIDER: 'openai', REPOLINT_AI_MODEL: 'fixture', REPOLINT_AI_API_KEY: 'fixture', REPOLINT_AI_URL: '', REPOLINT_TEST_REPORT: '1' });
+  const url = 'https://github.com/example/fixture';
+  const badInput = await endpoint(enabled.base, { url, report: { invented: true } });
+  assert.equal(badInput.status, 400);
+  assert.equal((await badInput.json()).code, 'AI_SNAPSHOT_REQUIRED');
+  const ordinary = await (await jsonRequest(enabled.base, url, true)).json();
+  assert.equal(ordinary.aiSnapshot, undefined);
+  const scan = await fetch(`${enabled.base}/api/files`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, report: true, aiSnapshot: true }),
+  });
+  assert.equal(scan.status, 200);
+  const { aiSnapshot, ...withSnapshot } = await scan.json();
+  assert.match(aiSnapshot, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(withSnapshot, ordinary);
+});
+
 test('shares duplicate scans, queues different scans and bounds queue saturation', async () => {
   const { base } = await startServer({ REPOLINT_TEST_CLONE_DELAY: '300' });
   const first = jsonRequest(base, 'https://github.com/example/fixture');

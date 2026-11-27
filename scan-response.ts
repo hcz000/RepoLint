@@ -55,7 +55,13 @@ export interface ScanReport {
   contract?: SetupContract;
 }
 
-export interface ScanResponse extends ApiError { commit: string | null; files: RepositoryFile[]; report?: ScanReport }
+export interface AiReview {
+  provider: 'openai' | 'bailian';
+  commit: string;
+  recommendations: { id: number; text: string; evidence: { path: string | null; line: number | null; url: string } }[];
+}
+
+export interface ScanResponse extends ApiError { commit: string | null; files: RepositoryFile[]; report?: ScanReport; aiSnapshot?: string | null }
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const text = (value: unknown) => typeof value === 'string';
@@ -71,6 +77,14 @@ const plan = (value: unknown) => object(value) && text(value.id) && nullableText
 const requirement = (value: unknown) => object(value) && text(value.name) && (value.version === undefined || text(value.version)) && proof(value.evidence);
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const coverageCounts = (value: unknown) => object(value) && count(value.total) && count(value.complete) && count(value.partial);
+
+export function isAiReview(value: unknown): value is AiReview {
+  return object(value) && (value.provider === 'openai' || value.provider === 'bailian') &&
+    typeof value.commit === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.commit) &&
+    arrayOf(value.recommendations, item => object(item) && count(item.id) && text(item.text) && object(item.evidence) &&
+      nullableText(item.evidence.path) && (item.evidence.line === null || count(item.evidence.line)) &&
+      typeof item.evidence.url === 'string' && httpsLink(item.evidence.url));
+}
 const finding = (value: Record<string, unknown>) => text(value.id) && text(value.reason) && text(value.fix) &&
   typeof value.severity === 'string' && ['critical', 'high', 'medium', 'low', 'info'].includes(value.severity);
 

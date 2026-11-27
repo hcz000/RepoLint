@@ -9,6 +9,7 @@ import { repositoryError } from './repository-error.mjs';
 import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader } from './scan-input.mjs';
 import { buildReport, safePath } from './scan-report.mjs';
 import { normalizeRepositoryUrl } from './repository-adapters.mjs';
+import { createAiReview } from './ai-review.mjs';
 
 const run = promisify(execFile);
 const dist = new URL('./dist/', import.meta.url);
@@ -28,6 +29,7 @@ const responseBytes = 16 * 1024 * 1024;
 const packBytes = 128 * 1024 * 1024;
 const configuredTimeout = Number(process.env.REPOLINT_SCAN_TIMEOUT_MS);
 const scanMilliseconds = Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 60_000 ? configuredTimeout : 60_000;
+const ai = createAiReview();
 
 function repositoryUrl(input) {
   return normalizeRepositoryUrl(input)?.repository ?? null;
@@ -66,7 +68,7 @@ export async function listFiles(url, includeReport, local = null) {
   }
   const repository = local ? resolve(local.directory) : join(workspace, 'repository');
   const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name))),
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:GIT_|REPOLINT_AI_)/i.test(name))),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: join(workspace, 'unused-gitconfig'),
     GIT_TERMINAL_PROMPT: '0',
@@ -222,6 +224,7 @@ function startNextScan() {
     startNextScan();
   }
   listFiles(job.url, job.includeReport).then(result => {
+    if (job.aiSnapshot) result.aiSnapshot = ai.remember(result.report);
     const body = JSON.stringify(result);
     if (Buffer.byteLength(body) > responseBytes) throw Object.assign(new Error(), { code: 'RESPONSE_TOO_LARGE' });
     return body;
@@ -270,7 +273,7 @@ const server = createServer(async (request, response) => {
       return serveFrontend(response, asset[1], `${contentType}; charset=utf-8`);
     }
   }
-  if (request.method !== 'POST' || request.url !== '/api/files') {
+  if (request.method !== 'POST' || !['/api/files', '/api/ai-review'].includes(request.url)) {
     return json(response, 404, { error: '找不到这个地址。' });
   }
   if (request.headers['content-type'] !== 'application/json') {
@@ -283,7 +286,7 @@ const server = createServer(async (request, response) => {
       size += chunk.length;
       if (size > 4096) {
         response.setHeader('Connection', 'close');
-        return json(response, 413, { error: '链接太长。' });
+        return json(response, 413, { error: request.url === '/api/ai-review' ? '请求体不能超过 4 KiB。' : '链接太长。' });
       }
       chunks.push(chunk);
     }
@@ -293,14 +296,19 @@ const server = createServer(async (request, response) => {
     } catch {
       return json(response, 400, { error: '无法读取请求。' });
     }
+    if (request.url === '/api/ai-review') {
+      const result = await ai.review(input?.token);
+      return json(response, result.status, result.body);
+    }
     const url = repositoryUrl(input?.url);
     if (!url) return json(response, 400, { error: '请输入 GitHub、GitLab.com、Bitbucket 或 Gitee 的公开仓库 HTTPS 首页链接。' });
     const identity = url.slice(8).startsWith('github.com/') ? url.toLowerCase() : url;
-    const key = `${identity}\u0000${input.report === true ? 'report' : 'files'}`;
+    const aiSnapshot = input.report === true && input.aiSnapshot === true;
+    const key = `${identity}\u0000${aiSnapshot ? 'ai-snapshot' : input.report === true ? 'report' : 'files'}`;
     let job = activeScans.get(key);
     if (!job) {
       if (waitingScans.length >= maxQueued) return scanBusy(response);
-      job = { key, url, includeReport: input.report === true, subscribers: new Set() };
+      job = { key, url, aiSnapshot, includeReport: input.report === true, subscribers: new Set() };
       activeScans.set(key, job);
       waitingScans.push(job);
       if (activeScans.size === 1) startNextScan();

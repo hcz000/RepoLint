@@ -2,6 +2,14 @@
 
 契约扫描会读取主 README 直接链接的同仓库安装或启动文档（仅普通相对 Markdown 链接，最多 20 个，不递归）。引用未能完整读取时，安装和启动覆盖标记为 `unknown`。明确标注的备选启动命令仍展示证据和状态，但不参与 Setup CI 阻断；多条未标注的候选保留为歧义。
 
+可选 AI 复核默认关闭，只支持 OpenAI 和阿里云百炼，每次启动选择一家：
+
+- 设置 `REPOLINT_AI_PROVIDER` 为 `openai` 或 `bailian`，再设置 `REPOLINT_AI_MODEL`（所选平台已开通、支持 Chat Completions JSON 模式的模型 ID）和 `REPOLINT_AI_API_KEY`（对应平台的 Key，仅保存在服务端环境）。不接受自定义 URL 或代理。
+- `REPOLINT_AI_BAILIAN_REGION` 默认 `cn-beijing`。北京、新加坡（`ap-southeast-1`）可使用共享入口；弗吉尼亚（`us-east-1`）、东京（`ap-northeast-1`）需设置 `REPOLINT_AI_BAILIAN_WORKSPACE` 使用专属域名。Key、模型和地域要一致。
+- 运行 `npm run build` 并重启服务，首页扫描完成后点击「获取 AI 建议」。页面会标出使用的平台。
+
+AI 只接收固定状态、规则编号和临时候选编号；不发送仓库地址、文件内容、路径、命令或证据链接。模型只能排序已有候选，后端从该次扫描的提交恢复可点击证据。快照有效期为 10 分钟，过期后重新扫描；AI 失败不影响静态报告、评分、契约导出和 CI。
+
 RepoLint 对公开 Git 仓库做只读静态检查，核对安装启动说明与仓库内的清单、脚本及入口。静态一致不代表命令已运行或项目可以启动；RepoLint 不执行目标仓库代码，也不试用发现的凭据。
 
 首页优先展示安装与启动契约，并可导出同一份契约 JSON。文件清单和兼容评分仍可查看。`POST /api/files` 在请求 `report: true` 时附带 `report.contract`（`schemaVersion: "1-preview"`）：它记录基础候选、工作目录、目标和提交固定证据，并提取 Node/Python 清单中的简单版本声明、示例环境文件中的配置名（不含值），以及 npm/pnpm 工作区锁文件关联。`resolved` 只说明已解析的静态引用一致；`blocked` 表示明确矛盾；`unknown` 表示未读取或无法确认；多条候选不自动选定。预览不涵盖完整生态、外部服务或配置必填性，不作为 CI 拦截或自动执行的依据。

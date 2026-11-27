@@ -1,6 +1,6 @@
 <script setup lang='ts'>
 import { computed, ref } from 'vue';
-import { displayReport, isScanReport, isSetupContract, type RepositoryFile, type ScanReport, type ScanResponse } from './scan-response';
+import { displayReport, isAiReview, isScanReport, isSetupContract, type AiReview, type RepositoryFile, type ScanReport, type ScanResponse } from './scan-response';
 
 const url = ref('');
 const status = ref('');
@@ -13,6 +13,10 @@ const pageCount = computed(() => Math.ceil(files.value.length / pageSize));
 const visibleFiles = computed(() => files.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
 const skippedLimit = ref(pageSize);
 const report = ref<ScanReport | null>(null);
+const aiReview = ref<AiReview | null>(null);
+const aiSnapshot = ref<string | null>(null);
+const aiBusy = ref(false);
+const aiStatus = ref('');
 const contract = computed(() => isSetupContract(report.value?.contract) ? report.value.contract : null);
 const contractStatuses = { resolved: '静态一致', blocked: '确认不一致', ambiguous: '存在多个候选', unknown: '无法确认' };
 const contractGroups = computed(() => contract.value ? [
@@ -52,11 +56,14 @@ async function lookup() {
   page.value = 0;
   skippedLimit.value = pageSize;
   report.value = null;
+  aiReview.value = null;
+  aiSnapshot.value = null;
+  aiStatus.value = '';
   status.value = '正在静态扫描仓库…';
   try {
     const response = await fetch('/api/files', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: url.value, report: true }),
+      body: JSON.stringify({ url: url.value, report: true, aiSnapshot: true }),
     });
     const result: ScanResponse | null = await response.json().catch(() => null);
     if (!response.ok) {
@@ -70,6 +77,7 @@ async function lookup() {
     files.value = result.files;
     commit.value = result.commit;
     report.value = isScanReport(result.report) ? displayReport(result.report) : null;
+    aiSnapshot.value = typeof result.aiSnapshot === 'string' ? result.aiSnapshot : null;
     status.value = !report.value ? `文件清单可用（${files.value.length} 项），但检查报告缺失或格式无效。` :
       files.value.length ? `共 ${files.value.length} 项。` : '仓库没有已提交的文件。';
   } catch {
@@ -77,6 +85,29 @@ async function lookup() {
   } finally {
     busy.value = false;
   }
+}
+
+async function requestAiReview() {
+  const token = aiSnapshot.value;
+  if (aiBusy.value || !report.value || !token || !commit.value) return;
+  aiBusy.value = true;
+  aiStatus.value = '正在请求 AI 复核（只发送脱敏结构化结果）…';
+  try {
+    const response = await fetch('/api/ai-review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+    const result = await response.json().catch(() => null) as { aiReview?: unknown; error?: string } | null;
+    if (token !== aiSnapshot.value) return;
+    if (!response.ok) {
+      aiStatus.value = result?.error ? `${result.error}（HTTP ${response.status}）` : `AI 服务返回 HTTP ${response.status}。`;
+      return;
+    }
+    if (!isAiReview(result?.aiReview) || result.aiReview.commit !== commit.value) {
+      aiStatus.value = '未采用 AI 建议：返回结果无效或与当前提交不一致。';
+      return;
+    }
+    aiReview.value = result.aiReview;
+    aiStatus.value = 'AI 建议仅供参考，不会改变规则评分或 CI 结论。';
+  } catch { if (token === aiSnapshot.value) aiStatus.value = '无法连接 AI 复核接口。'; }
+  finally { aiBusy.value = false; }
 }
 </script>
 
@@ -137,6 +168,22 @@ async function lookup() {
           </li>
         </ul>
         <button type='button' @click='exportContract'>导出契约 JSON</button>
+      </template>
+    </section>
+    <section v-if='report' class='pixel-panel' aria-labelledby='ai-title'>
+      <p class='pixel-kicker'>AI / ADVISORY REVIEW</p>
+      <h2 id='ai-title'>AI 接手建议</h2>
+      <p>点击后仅向已配置的 AI 服务发送检查状态、规则编号等结构化数据，不发送仓库原文、命令、路径或链接。AI 只为建议排序，不参与评分。</p>
+      <p v-if='!aiSnapshot'>AI 未启用，或本次报告没有可定位的证据。</p>
+      <button v-else-if='!aiReview' type='button' :disabled='aiBusy' @click='requestAiReview'>{{ aiBusy ? '复核中…' : '获取 AI 建议' }}</button>
+      <p v-if='aiStatus' class='pixel-status' role='status'>{{ aiStatus }}</p>
+      <template v-if='aiReview'>
+        <p>建议排序：{{ aiReview.provider === 'openai' ? 'OpenAI' : '阿里云百炼' }}</p>
+        <p v-if='!aiReview.recommendations.length'>AI 未选出需要优先处理的建议；这不代表所有检查通过。</p>
+        <ol v-else><li v-for='item in aiReview.recommendations' :key='item.id'>
+          {{ item.text }}
+          <a :href='item.evidence.url' target='_blank' rel='noopener noreferrer'><code>{{ item.evidence.line === null ? '查看提交文件树' : `${item.evidence.path}:${item.evidence.line}` }}</code></a>
+        </li></ol>
       </template>
     </section>
     <details v-if='report' class='pixel-panel score-panel'>
