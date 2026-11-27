@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import { repositoryError } from './repository-error.mjs';
 import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader } from './scan-input.mjs';
 import { buildReport, safePath } from './scan-report.mjs';
@@ -54,7 +55,7 @@ async function debugRepositories(response) {
   }
 }
 
-async function listFiles(url, includeReport) {
+export async function listFiles(url, includeReport, local = null) {
   const started = performance.now();
   const deadline = started + scanMilliseconds;
   const remoteDeadline = Math.min(deadline, started + gitScanLimits.remoteMilliseconds);
@@ -63,12 +64,15 @@ async function listFiles(url, includeReport) {
   if (dirname(workspace) !== parent || !workspace.startsWith(join(parent, 'repolint-'))) {
     throw new Error('Unexpected temporary directory');
   }
-  const repository = join(workspace, 'repository');
+  const repository = local ? resolve(local.directory) : join(workspace, 'repository');
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name))),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: join(workspace, 'unused-gitconfig'),
     GIT_TERMINAL_PROMPT: '0',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: '1',
+    ...(local ? { GIT_ALLOW_PROTOCOL: '' } : {}),
     LC_ALL: 'C',
   };
   const git = async (gitStage, args, { stdin, signal, maxBuffer = treeBytes, encoding = stdin ? 'buffer' : 'utf8' } = {}) => {
@@ -77,7 +81,8 @@ async function listFiles(url, includeReport) {
     const command = run(gitCommand, [...gitPrefix, ...[
       '-c', 'credential.helper=', '-c', 'http.followRedirects=false',
       '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=15',
-      '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'fetch.unpackLimit=1',
+      '-c', 'protocol.allow=never', '-c', `protocol.https.allow=${local ? 'never' : 'always'}`, '-c', 'fetch.unpackLimit=1',
+      '-c', 'core.fsmonitor=false',
       ...args,
     ]], { cwd: workspace, env, timeout: remaining, maxBuffer, signal, encoding, windowsHide: true });
     if (stdin) {
@@ -136,17 +141,18 @@ async function listFiles(url, includeReport) {
 
   let readFailed = false;
   try {
-    const clone = await git('clone', [
+    const clone = !local && await git('clone', [
       'clone', '--bare', '--depth=1', ...(includeReport ? [] : ['--filter=blob:none']), '--no-tags',
       '--no-recurse-submodules', '--template=', '--', url, repository,
     ]);
-    if (clone.stderr.includes('You appear to have cloned an empty repository.')) {
+    if (clone && clone.stderr.includes('You appear to have cloned an empty repository.')) {
       const result = { commit: null, files: [] };
       if (includeReport) result.report = buildReport([], await collectScanInput([], null, gitScanLimits, deadline), { repository: url });
       return result;
     }
-    const head = await git('rev-parse', ['-C', repository, 'rev-parse', '--verify', 'HEAD']);
+    const head = await git('rev-parse', ['-C', repository, 'rev-parse', '--verify', '--end-of-options', local ? `${local.commit ?? 'HEAD'}^{commit}` : 'HEAD']);
     const commit = head.stdout.trim();
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw Object.assign(new Error(), { code: 'INVALID_GIT_COMMIT' });
     const { stdout } = await git('ls-tree', ['-C', repository, 'ls-tree', '-rz', ...(includeReport ? ['-l'] : []), '--full-tree', commit], { encoding: 'buffer' });
     const entries = [];
     const pathDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -172,7 +178,7 @@ async function listFiles(url, includeReport) {
         const stdin = batch.map(({ oid }) => `${oid}\n`).join('');
         const maxBuffer = batch.reduce((sum, { size }) => sum + size + 100, 0);
         return (await git('cat-file', ['-C', repository, 'cat-file', '--batch'], { stdin, signal, maxBuffer })).stdout;
-      }, remoteReader(url, commit), { deadline: remoteDeadline });
+      }, local ? async () => ({ reason: 'unavailable' }) : remoteReader(url, commit), { deadline: remoteDeadline });
       const input = await collectScanInput(entries, read, gitScanLimits, deadline);
       if (performance.now() >= deadline) throw Object.assign(new Error(), { code: 'SCAN_DEADLINE' });
       result.report = buildReport(entries, input, { repository: url, commit });
@@ -325,4 +331,6 @@ const server = createServer(async (request, response) => {
   }
 });
 
-server.listen(port, host, () => console.log(`RepoLint: http://${host}:${server.address().port}`));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  server.listen(port, host, () => console.log(`RepoLint: http://${host}:${server.address().port}`));
+}

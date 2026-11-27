@@ -51,6 +51,18 @@ npm start
 
 带 BOM 的 UTF-16LE/BE PowerShell 脚本会按原始字节应用单行上限，并保留源码行号。发现 Git LFS 指针时只记录未覆盖原因，不下载实际内容。README 中同一行的 `cd apps/web && npm run dev`，或围栏代码块中先单独执行 `cd` 再启动的写法，会按子目录核对清单和入口；动态目录不会被当成缺少脚本。
 
+## Setup CI 预览
+
+以下命令只读取 Git 提交中的文件和元数据，不读取工作区改动，不运行仓库命令。公开扫描使用默认分支；本地比较要求两个完整提交 SHA 都已存在。`--repository` 是用于固定证据链接的公开项目地址，本地模式不连接该地址。
+
+```sh
+node setup-cli.mjs scan --json <公开仓库-HTTPS-地址>
+node setup-cli.mjs scan --local . --repository <公开仓库-HTTPS-地址>
+node setup-cli.mjs compare --json --local . --repository <公开仓库-HTTPS-地址> --base <BASE-SHA> --head <HEAD-SHA>
+```
+
+退出码：`0` 未发现需要阻断的问题（比较模式允许未变化的历史问题）；`1` 发现已确认的阻断或新增回归；`2` 覆盖不足，不能作出所需判断；`3` 输入、Git 或网络错误。比较两棵完整提交树，不把 README 证据行号变化误判为新问题。输出仍是预览，只覆盖能静态解析的契约；还没有自动发布 PR 评论或 Checks。
+
 ## 本地调试
 
 在项目根目录创建 `debug-repositories.json`，把示例中的名称和链接换成自己的公开测试仓库：
