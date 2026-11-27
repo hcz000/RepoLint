@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { adapterForRepository } from '../repository/repository-adapters.mjs';
 import { isStylesheet, priority } from './scan-input.mjs';
+import { groupRisks } from './risk-groups.mjs';
 
-const version = '2.6.2';
+const version = '2.6.3';
 const categories = [
   ['documentation', '接手资料完整度', 40], ['windows', 'Windows 兼容性', 15],
   ['paths', '硬编码路径', 15], ['secrets', '凭据风险', 30],
@@ -24,7 +25,7 @@ const testPath = /(?:^|[/.])(?:tests?|testdata|testutils|testcerts|fixtures?|spe
 const placeholder = /^(?:fake(?:[_-]|test|$)|example(?:[_-]|$)|sample(?:[_-]|$)|fixture(?:[_-]|$)|test[_-]?only(?:[_-]|$)|replace[_-]?me(?:[_-]|$)|your[_-]|placeholder(?:[_-]|$)|x+$)/i;
 const pathLiteral = /(?:[A-Za-z]:[\\/]+[^\s'"`<>|;,]+|\/(?:Users|home|private\/var|opt|srv)\/[^\s'"`<>|;,]+|["'`]\/(?!\/|api\/|v\d\/)[^\s'"`<>|;,]+["'`])/gi;
 const machinePrefix = /^(?:[A-Za-z]:|\/(?:Users|home|private\/var|var\/(?:home|users)|opt|srv)(?:\/|$))/i;
-const spinKitName = /\bsk-(?:spinner-(?:rotating-plane|double-bounce|wave|wandering-cubes|pulse|chasing-dots|three-bounce|circle|cube-grid|fading-circle|folding-cube|wordpress)|inner-circle|double-bounce[12]|rotatePlane|doubleBounce|waveStretchDelay|wanderingCubeMove|pulseScaleOut|chasingDotsRotate|chasingDotsBounce|threeBounceDelay|circleBounceDelay|circleFadeDelay|cubeGridScaleDelay|innerCircle|foldCubeAngle)\b(?!-)/g;
+const cssIdentifier = /\bsk-[\w-]+/g;
 const regexLiteralArgument = /\b(?:RegExp|re\.compile|regexp\.Compile|Regex::new)\s*\(\s*(?:r(?=["']))?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\$])*`)(?=\s*[,)]|\s*$)|\br(?:"(?=[^\S\r\n]*[\^\[])(?:\\.|[^"\\])*"|'(?=[^\S\r\n]*[\^\[])(?:\\.|[^'\\])*')/g;
 const optionalStep = line => /^(?:\s*(?:[-*+]\s|\d+\.\s))?\s*\*{0,2}(?:optional(?:\s+(?:step|setup))?|可选(?:步骤)?)\*{0,2}\s*[:：]\*{0,2}/i.test(line);
 const base = path => path.split('/').at(-1);
@@ -107,14 +108,15 @@ function stylesheetSecretSource(line) {
     const head = line.slice(0, brace);
     if (/^\s*(?:[.#\w][\w\s.,#>+~:*()-]*|@(?:-webkit-)?keyframes\s+[\w-]+)\s*$/.test(head)) {
       const keyframes = /^\s*@(?:-webkit-)?keyframes\s+[\w-]+\s*$/.test(head);
-      line = head.replace(spinKitName, (name, index) => head[index - 1] === '.' || keyframes ? ' ' : name) + line.slice(brace);
+      line = head.replace(cssIdentifier, (name, index) => /[.#]/.test(head[index - 1] ?? '') || keyframes ? ' ' : name) + line.slice(brace);
     }
   }
   if (/^\s*(?:\/\*|\*)/.test(line)) {
-    line = line.replace(/\bclass=(["'])([\w\s-]+)\1/g, (attribute, quote, classes) => `class=${quote}${classes.replace(spinKitName, ' ')}${quote}`);
+    line = line.replace(/(<[a-z][\w-]*[ \t]+class\s*=\s*)(["'])([\w\s-]+)\2/gi,
+      (attribute, prefix, quote, classes) => `${prefix}${quote}${classes.replace(cssIdentifier, ' ')}${quote}`);
   }
-  return line.replace(/(^|[;{])\s*(?:-webkit-)?animation(?:-name)?\s*:\s*([\w\s.,-]+)(?=;|}|$)/g,
-    declaration => declaration.replace(spinKitName, ' '));
+  return line.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|((?:^|[;{])\s*(?:-webkit-)?animation(?:-name)?\s*:\s*[\w\s.,-]+)(?=;|}|$)/gi,
+    (text, declaration) => declaration ? declaration.replace(cssIdentifier, ' ') : text);
 }
 
 function pathSourceFor(line, path) {
@@ -659,10 +661,12 @@ export function buildReport(entries, input, { repository = null, commit = null }
     coverage: { install: selection('install', installPlans), start: selection('start', startPlans),
       readme: readmeCovered ? 'checked' : 'unknown', truncated: [...truncatedPlans] },
   };
+  findings.sort((left, right) => severityOrder.indexOf(left.severity) - severityOrder.indexOf(right.severity));
+  const riskGroups = groupRisks(findings, []).filter(group => group.length > 1).map(group => group.map(item => item.id));
   return {
     version, commit, treeUrl, score: total, maxScore: 100, provisional, contract,
     scoring: '各项从满分起算；同一规则最多扣一次，各项最低 0 分。覆盖不足时不出正式分数，只列已确认的扣分及证据。静态检查不代表已验证项目能运行。',
-    categories: scores, findings: findings.sort((left, right) => severityOrder.indexOf(left.severity) - severityOrder.indexOf(right.severity)), limitations,
+    categories: scores, findings, limitations, riskGroups,
     omittedFindings: [...counts].filter(([, count]) => count > 20).map(([code, count]) => ({ code, count: count - 20 })),
     coverage: { total: entries.length, complete: [...documents.keys()].filter(path => !excluded.has(path)).length, partial: skipped.filter(item => item.reason === 'long-line').length,
       bytes, limits, unlocated, skipped: skipped.map(item => ({ reason: item.reason, path: safePath(item.path) })) },

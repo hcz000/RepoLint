@@ -41,10 +41,19 @@ function exportContract() {
 const missingCategoryCoverage = computed(() => report.value?.categories.some(category => !category.coverage));
 const severityLabels = { critical: '严重', high: '高', medium: '中', low: '低', info: '提示' };
 const severityOrder = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-const topRisks = computed(() => report.value ? [...report.value.findings, ...report.value.limitations]
-  .filter(item => item.severity !== 'info')
-  .sort((left, right) => severityOrder[left.severity] - severityOrder[right.severity])
-  .slice(0, 3) : []);
+const topRisks = computed(() => {
+  if (!report.value) return [];
+  const items = [...report.value.findings, ...report.value.limitations];
+  const groups = new Map<string, string[]>();
+  for (const [first, ...related] of report.value.riskGroups ?? []) {
+    if (!first) continue;
+    groups.set(first, related);
+    for (const id of related) groups.set(id, []);
+  }
+  return items.filter(item => item.severity !== 'info' && (!groups.has(item.id) || groups.get(item.id)?.length))
+    .sort((left, right) => severityOrder[left.severity] - severityOrder[right.severity])
+    .slice(0, 3).map(item => ({ item, related: groups.get(item.id) ?? [] }));
+});
 const coverageLabels = { checked: '已检查', partial: '部分检查', insufficient: '证据不足' };
 const skipLabels: Record<string, string> = { binary: '二进制', submodule: '子模块', symlink: '符号链接', generated: '生成或第三方产物', time: '超时', count: '文件数超限', 'remote-count': '远程读取文件数超限', budget: '总读取量超限', size: '单文件过大', encoding: '编码不支持', integrity: '内容与提交不一致', unavailable: '读取失败', 'long-line': '超长行（仅跳过这些行）' };
 Object.assign(skipLabels, { 'remote-time': '远程读取超时', 'remote-budget': '远程读取量超限', 'lfs-pointer': '仅有 Git LFS 指针，未读取实际内容', 'path-encoding': '路径不是有效 UTF-8' });
@@ -56,6 +65,11 @@ const skippedSummary = computed(() => {
 
 function evidence(id: string) {
   return report.value?.findings.find(item => item.id === id) ?? report.value?.limitations.find(item => item.id === id);
+}
+
+function findingLabel(id: string) {
+  const finding = evidence(id);
+  return finding && 'location' in finding ? `${finding.location.path}:${finding.location.line}` : '查看风险明细';
 }
 
 function scanRepository(repository: string) {
@@ -179,9 +193,16 @@ async function requestAiReview() {
       </ul>
       <h3>主要风险</h3>
       <ol v-if='topRisks.length'>
-        <li v-for='item in topRisks' :key='item.id'>
+        <li v-for='{ item, related } in topRisks' :key='item.id'>
           <strong :class='`severity-${item.severity}`'>{{ severityLabels[item.severity] }}</strong> ·
           <a :href='`#risk-${item.id}`'>{{ item.reason }}</a>
+          <span v-if='"location" in item'> · <code>{{ item.location.path }}</code></span>
+          <details v-if='related.length'>
+            <summary>同文件同规则，已定位 {{ related.length + 1 }} 处</summary>
+            <ul><li v-for='id in [item.id, ...related]' :key='id'>
+              <a :href='`#risk-${id}`'>{{ findingLabel(id) }}</a>
+            </li></ul>
+          </details>
         </li>
       </ol>
       <p v-else>已覆盖范围内未发现需优先处理的风险。</p>
@@ -236,6 +257,12 @@ async function requestAiReview() {
         <ol v-else><li v-for='item in aiReview.recommendations' :key='item.id'>
           {{ item.text }}
           <a :href='item.evidence.url' target='_blank' rel='noopener noreferrer'><code>{{ item.evidence.line === null ? '查看提交文件树' : `${item.evidence.path}:${item.evidence.line}` }}</code></a>
+          <details v-if='item.relatedEvidence?.length'>
+            <summary>同文件同规则，已定位 {{ item.relatedEvidence.length + 1 }} 处</summary>
+            <ul><li v-for='(proof, index) in item.relatedEvidence' :key='index'>
+              <a :href='proof.url' target='_blank' rel='noopener noreferrer'><code>{{ proof.path }}:{{ proof.line }}</code></a>
+            </li></ul>
+          </details>
         </li></ol>
       </template>
     </section>

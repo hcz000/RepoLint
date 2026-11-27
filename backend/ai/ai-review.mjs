@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { groupRisks } from '../scan/risk-groups.mjs';
 
 const actions = {
   resolved: '用这条静态引用一致的路径作为接手起点；实际运行效果仍未验证。',
@@ -32,10 +33,12 @@ function providerEndpoint(provider, env) {
 
 function candidatesFor(report) {
   const candidates = [];
-  const add = (facts, proof, key) => {
+  const publicEvidence = proof => ({ path: proof.path ?? null, line: proof.line ?? null, url: proof.url });
+  const add = (facts, proof, key, related = []) => {
     if (!proof?.url || !Object.hasOwn(actions, key)) return;
     candidates.push({ facts: { id: candidates.length + 1, ...facts }, suggestion: {
-      id: candidates.length + 1, text: actions[key], evidence: { path: proof.path ?? null, line: proof.line ?? null, url: proof.url },
+      id: candidates.length + 1, text: actions[key], evidence: publicEvidence(proof),
+      ...(related.length ? { relatedEvidence: related.map(publicEvidence) } : {}),
     } });
   };
   const contract = report.contract;
@@ -46,8 +49,10 @@ function candidatesFor(report) {
         alternative && plan.status === 'resolved' ? 'alternative' : plan.status);
     }
   }
-  for (const item of [...report.findings, ...report.limitations].slice(0, 16)) {
-    add({ kind: 'finding', category: item.category, rule: item.code, severity: item.severity }, item.location ?? item, item.category);
+  for (const group of groupRisks(report.findings, report.limitations).slice(0, 16)) {
+    const [item, ...related] = group;
+    add({ kind: 'finding', category: item.category, rule: item.code, severity: item.severity, occurrences: group.length },
+      item.location ?? item, item.category, related.map(finding => finding.location).filter(proof => proof?.url));
   }
   return candidates;
 }

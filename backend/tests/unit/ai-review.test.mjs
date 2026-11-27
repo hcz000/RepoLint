@@ -40,6 +40,25 @@ test('only OpenAI and Bailian send fixed facts and restore local evidence', asyn
   }
 });
 
+test('groups same-file same-rule findings before limiting AI candidates and restores each local link', async () => {
+  const sameFile = Array.from({ length: 17 }, (_, index) => ({ code: 'SEC-TOKEN', category: 'secrets', severity: 'high',
+    location: { ...evidence, line: index + 1, url: evidence.url.replace('#L7', `#L${index + 1}`) } }));
+  const otherRule = { ...sameFile[0], category: 'paths', code: 'PATH-HARDCODED' };
+  const otherFile = { ...sameFile[0], location: { ...evidence, path: 'other.md', url: evidence.url.replace(evidence.path, 'other.md') } };
+  const ai = createAiReview(envFor('openai'), async (url, request) => {
+    const facts = JSON.parse(JSON.parse(request.body).messages[1].content);
+    assert.equal(facts.candidates.length, 4);
+    assert.deepEqual(facts.candidates.slice(1).map(item => [item.rule, item.occurrences]), [['SEC-TOKEN', 17], ['PATH-HARDCODED', 1], ['SEC-TOKEN', 1]]);
+    assert.ok(!request.body.includes(evidence.path));
+    assert.ok(!request.body.includes(otherFile.location.path));
+    return completion({ ids: [2] });
+  });
+  const response = await ai.review(ai.remember({ ...report, findings: [...sameFile, otherRule, otherFile] }));
+  assert.equal(response.status, 200);
+  const [suggestion] = response.body.aiReview.recommendations;
+  assert.deepEqual([suggestion.evidence, ...suggestion.relatedEvidence], sameFile.map(item => item.location));
+});
+
 test('rejects invalid configuration, remote IDs and oversized responses without leaking details', async () => {
   const unexpected = () => assert.fail('upstream should not be called');
   assert.equal((await createAiReview({}, unexpected).review(null)).body.code, 'AI_NOT_CONFIGURED');

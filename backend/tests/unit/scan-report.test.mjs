@@ -20,7 +20,7 @@ const read = async (file, { cap, consume }) => {
 const scan = async (files, limits) => buildReport(files, await collectScanInput(files, read, limits), options);
 const codes = result => [...result.findings, ...result.limitations].map(item => item.code);
 
-test('SpinKit CSS identifiers are not credentials, but adjacent credential values still count', async () => {
+test('CSS class and animation identifiers are not credentials, but adjacent credential values still count', async () => {
   const value = ['sk', '0123456789abcdef0123456789abcdef'].join('-');
   const path = 'dist/style.css';
   const result = await scan([{ path, content: [
@@ -33,11 +33,17 @@ test('SpinKit CSS identifiers are not credentials, but adjacent credential value
     '}',
     '.sk-spinner-rotating-plane { content: "sk-spinner-rotating-plane"; }',
     '.sk-spinner-wordpress .sk-inner-circle { transform: scale(1); }',
+    '.sk-custom-widget-loader { animation-name: sk-custom-widget-entrance; }',
+    '@keyframes sk-custom-widget-entrance { to { opacity: 1; } }',
+    `.sk-custom-widget-loader { content: "; animation: ${value};"; }`,
   ].join('\n') }]);
   assert.deepEqual(result.findings.filter(item => item.category === 'secrets').map(item => [item.code, item.location.line, item.location.url]), [
     ['SEC-TOKEN', 6, sourceLink(repository, commit, path, 6)], ['SEC-TOKEN', 8, sourceLink(repository, commit, path, 8)],
+    ['SEC-TOKEN', 12, sourceLink(repository, commit, path, 12)],
   ]);
   assert.equal(result.coverage.complete, 1);
+  assert.deepEqual(result.riskGroups, [['SEC-TOKEN-1', 'SEC-TOKEN-2', 'SEC-TOKEN-3']]);
+  assert.ok(isScanReport(result));
   assert.ok(!JSON.stringify(result).includes(value));
 });
 
