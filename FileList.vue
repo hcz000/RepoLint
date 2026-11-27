@@ -62,20 +62,32 @@ async function lookup() {
 </script>
 
 <template>
-  <main>
-    <nav aria-label='页面导航'><a href='/__debug'>扫描调试</a></nav>
-    <h1>仓库文件清单</h1>
-    <p>静态扫描 GitHub、GitLab.com、Bitbucket 或 Gitee 公开仓库默认分支的最新提交，不运行仓库代码。</p>
-    <form id='lookup' @submit.prevent='lookup'>
+  <main class='pixel-shell'>
+    <nav class='pixel-nav' aria-label='页面导航'>
+      <span class='pixel-brand'>REPOLINT</span>
+      <a href='/' aria-current='page'>仓库扫描</a><a href='/__debug'>扫描调试</a>
+    </nav>
+    <header class='pixel-panel pixel-hero'>
+      <p class='pixel-kicker'>01 / REPOSITORY SCAN</p>
+      <h1>仓库接手检查</h1>
+      <p>静态扫描公开仓库的默认分支，只读取文件，不运行目标仓库代码。</p>
+      <div class='pixel-tags' aria-label='支持的平台'>
+        <span>GitHub</span><span>GitLab.com</span><span>Bitbucket</span><span>Gitee</span>
+      </div>
+    </header>
+    <form id='lookup' class='pixel-panel' @submit.prevent='lookup'>
+      <p class='pixel-kicker'>02 / INPUT</p>
       <label for='url'>公开仓库 HTTPS 链接</label>
       <div class='controls'>
         <input id='url' v-model='url' type='url' required maxlength='2048' placeholder='https://github.com/owner/repo'>
-        <button :disabled='busy'>扫描仓库</button>
+        <button :disabled='busy'>{{ busy ? '扫描中…' : '扫描仓库' }}</button>
       </div>
     </form>
-    <p id='status' role='status'>{{ status }}</p>
-    <section v-if='report' aria-labelledby='score-title'>
-      <h2 id='score-title'>接入就绪度：{{ report.score === null ? '覆盖不足，暂不评分' : `${report.score} / ${report.maxScore}` }}</h2>
+    <p id='status' class='pixel-status' role='status'>{{ status || '等待仓库链接。' }}</p>
+    <section v-if='report' class='pixel-panel score-panel' aria-labelledby='score-title'>
+      <p class='pixel-kicker'>03 / READINESS</p>
+      <h2 id='score-title'>接入就绪度</h2>
+      <p class='score-value' :class='{ pending: report.score === null }'>{{ report.score === null ? '覆盖不足，暂不评分' : report.score + ' / ' + report.maxScore }}</p>
       <p>规则版本 {{ report.version }}。{{ report.scoring }}</p>
       <p>完整检查 {{ report.coverage.complete }} / {{ report.coverage.total }} 项，部分检查 {{ report.coverage.partial }} 项。</p>
       <p v-if='skippedSummary'>未完整检查原因：{{ skippedSummary }}。</p>
@@ -84,10 +96,14 @@ async function lookup() {
         <ul><li v-for='(item, index) in report.coverage.skipped.slice(0, skippedLimit)' :key='index'><code>{{ item.path }}</code>：{{ skipLabels[item.reason] ?? item.reason }}</li></ul>
         <button v-if='skippedLimit < report.coverage.skipped.length' @click='skippedLimit += pageSize'>再显示 {{ pageSize }} 项</button>
       </details>
-      <details v-for='category in report.categories' :key='category.id'>
+      <div class='category-grid'>
+      <details v-for='category in report.categories' :key='category.id' class='score-category'>
         <summary>
           {{ category.label }}（{{ category.weight }} 分）：{{ coverageLabels[category.coverage.state] }}
-          <template v-if='category.score !== null'>{{ category.score }} / {{ category.weight }} <meter :value='category.score' :max='category.weight' :aria-label='category.label'></meter></template>
+          <template v-if='category.score !== null'> · {{ category.score }} / {{ category.weight }}</template>
+          <span v-if='category.score !== null' class='pixel-meter' aria-hidden='true'>
+            <span v-for='step in 10' :key='step' :style='{ "--fill": Math.max(0, Math.min(100, (category.score / category.weight * 10 - step + 1) * 100)) + "%" }'></span>
+          </span>
         </summary>
         <p>完整检查 {{ category.coverage.complete }} / {{ category.coverage.total }} 项，部分检查 {{ category.coverage.partial }} 项。</p>
         <ul v-if='category.deductions.length'>
@@ -98,8 +114,10 @@ async function lookup() {
         </ul>
         <p v-else>在已覆盖范围内未触发扣分规则。</p>
       </details>
+      </div>
     </section>
-    <section v-if='report' aria-labelledby='risk-title'>
+    <section v-if='report' class='pixel-panel risk-panel' aria-labelledby='risk-title'>
+      <p class='pixel-kicker'>04 / FINDINGS</p>
       <h2 id='risk-title'>主要风险</h2>
       <p v-if='!report.findings.length'>在已覆盖范围内没有可定位的发现。</p>
       <ol v-else>
@@ -124,7 +142,8 @@ async function lookup() {
         </li>
       </ul>
     </section>
-    <section v-if='commit' id='results' aria-label='文件清单'>
+    <section v-if='commit' id='results' class='pixel-panel' aria-label='文件清单'>
+      <p class='pixel-kicker'>05 / FILE TREE</p>
       <details>
         <summary>文件清单（{{ files.length }} 项）</summary>
         <p>提交：<code id='commit'>{{ commit }}</code></p>
@@ -141,28 +160,57 @@ async function lookup() {
   </main>
 </template>
 
+<style>
+  :root {
+    font: 16px/1.55 system-ui, sans-serif;
+    color: #182821;
+    background: #eef1e4;
+    --pixel-ink: #182821;
+    --pixel-paper: #fcfdf6;
+    --pixel-accent: #c1f47b;
+    --pixel-dim: #455948;
+    --pixel-mono: ui-monospace, Consolas, monospace;
+  }
+  body { margin: 0; background-image: linear-gradient(#18282112 1px, transparent 1px), linear-gradient(90deg, #18282112 1px, transparent 1px); background-size: 20px 20px; }
+  .pixel-shell { box-sizing: border-box; display: grid; gap: 1.25rem; max-width: 72rem; margin: auto; padding: 1.5rem 1rem 3rem; }
+  .pixel-shell a { color: #264d36; text-underline-offset: .18em; }
+  .pixel-shell :focus-visible { outline: 3px solid #345dcc; outline-offset: 3px; }
+  .pixel-nav { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+  .pixel-brand { margin-right: auto; font: 900 1.05rem var(--pixel-mono); letter-spacing: .12em; }
+  .pixel-nav a { padding: .4rem .65rem; border: 2px solid var(--pixel-ink); background: var(--pixel-paper); text-decoration: none; font-weight: 700; }
+  .pixel-nav a[aria-current], .pixel-nav a:hover { background: var(--pixel-accent); }
+  .pixel-panel { min-width: 0; padding: clamp(1rem, 3vw, 1.6rem); border: 2px solid var(--pixel-ink); background: var(--pixel-paper); box-shadow: 4px 4px 0 var(--pixel-ink); overflow-wrap: anywhere; }
+  .pixel-kicker { margin: 0 0 .5rem; color: var(--pixel-dim); font: 800 .78rem/1.5 var(--pixel-mono); letter-spacing: .09em; }
+  .pixel-hero { background: var(--pixel-ink); color: var(--pixel-paper); }
+  .pixel-hero .pixel-kicker { color: var(--pixel-accent); }
+  .pixel-hero h1 { margin: 0; font-size: clamp(1.65rem, 5vw, 3rem); line-height: 1.2; }
+  .pixel-tags { display: flex; flex-wrap: wrap; gap: .45rem; }
+  .pixel-tags span { border: 1px solid #aabda1; padding: .2rem .5rem; font: .8rem/1.5 var(--pixel-mono); }
+  .pixel-status { margin: 0; padding: .65rem .8rem; border: 1px dashed var(--pixel-dim); background: #f1f5e8; overflow-wrap: anywhere; }
+  .pixel-shell input, .pixel-shell select, .pixel-shell button { box-sizing: border-box; border: 2px solid var(--pixel-ink); border-radius: 0; padding: .55rem .75rem; font: inherit; color: inherit; background: var(--pixel-paper); }
+  .pixel-shell button { color: var(--pixel-ink); background: var(--pixel-accent); font-weight: 750; cursor: pointer; }
+  .pixel-shell button:hover:not(:disabled) { box-shadow: 2px 2px 0 var(--pixel-ink); }
+  .pixel-shell button:disabled { background: #e3e9d9; cursor: default; color: var(--pixel-dim); }
+</style>
+
 <style scoped>
-  :global(:root) { font: 16px system-ui, sans-serif; color: #17233a; background: #f4f7fb; }
-  main { max-width: 52rem; margin: 3rem auto; padding: 0 1rem; }
-  nav a { color: #244caa; }
-  h1 { margin-bottom: .5rem; }
-  p { line-height: 1.6; }
-  form, section { padding: 1.25rem; background: white; border: 1px solid #dbe3ef; border-radius: .75rem; }
   label { display: block; font-weight: 600; margin-bottom: .5rem; }
   .controls { display: flex; gap: .5rem; flex-wrap: wrap; }
-  input, button { font: inherit; padding: .6rem .8rem; border-radius: .4rem; }
-  input { flex: 1; min-width: 0; border: 1px solid #78879e; }
-  button { color: white; background: #244caa; border: 0; cursor: pointer; }
-  button:disabled { opacity: .65; cursor: wait; }
-  ol { margin-bottom: 0; padding-left: 2.5rem; }
+  input { flex: 1 1 15rem; min-width: 0; font-family: var(--pixel-mono); }
+  ol, ul { padding-left: 1.5rem; }
   li { padding: .2rem 0; }
   code { white-space: pre-wrap; overflow-wrap: anywhere; }
-  section { margin-top: 1rem; }
   h2 { margin-top: 0; font-size: 1.15rem; }
-  details + details { margin-top: .5rem; }
-  summary { cursor: pointer; }
-  meter { width: min(12rem, 100%); margin-left: .4rem; vertical-align: middle; }
-  li:target { background: #edf4ff; }
+  summary { cursor: pointer; font-weight: 700; }
+  .score-value { margin: 0; font: 900 clamp(1.75rem, 5vw, 3rem)/1.2 var(--pixel-mono); }
+  .score-value.pending { font: 750 1.25rem/1.4 system-ui, sans-serif; }
+  .category-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-top: 1rem; align-items: start; }
+  .score-category { border: 1px solid var(--pixel-ink); padding: .7rem; background: #f1f5e8; }
+  .pixel-meter { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 3px; margin-top: .55rem; }
+  .pixel-meter span { height: .55rem; border: 1px solid #55715b; background: linear-gradient(90deg, #396d42 var(--fill), var(--pixel-paper) var(--fill)); }
+  .risk-panel li + li, #files li + li { border-top: 1px dashed #b7c3b1; }
+  li:target { background: var(--pixel-accent); outline: 2px solid var(--pixel-ink); scroll-margin-top: 1rem; }
   .severity-critical, .severity-high { color: #a12823; }
   .severity-medium { color: #855500; }
+  @media (max-width: 38rem) { .category-grid { grid-template-columns: 1fr; } }
 </style>

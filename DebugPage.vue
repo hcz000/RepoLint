@@ -52,42 +52,42 @@ onMounted(loadRepositories);
 </script>
 
 <template>
-  <main>
-    <nav aria-label='页面导航'><a href='/'>返回文件清单</a></nav>
-    <header>
-      <h1>扫描调试</h1>
+  <main class='pixel-shell'>
+    <nav class='pixel-nav' aria-label='页面导航'>
+      <span class='pixel-brand'>REPOLINT</span>
+      <a href='/'>仓库扫描</a><a href='/__debug' aria-current='page'>扫描调试</a>
+    </nav>
+    <header class='pixel-panel pixel-hero'>
+      <div><p class='pixel-kicker'>DEBUG / SCAN CONSOLE</p><h1>扫描调试</h1></div>
       <button id='rescan' type='button' :disabled='busy || !url' @click='scan'>重新扫描</button>
     </header>
-    <p id='status' role='status'>{{ status }}</p>
+    <p id='status' class='pixel-status' role='status'>{{ status }}</p>
     <div class='panels'>
-      <section aria-label='测试仓库'>
+      <section class='pixel-panel' aria-label='测试仓库'>
+        <p class='pixel-kicker'>01 / FIXTURES</p>
         <label for='repositories'>测试仓库</label>
         <select id='repositories' v-model='url' :disabled='busy || !repositories.length' @change='scan'>
           <option value='' disabled>请选择测试仓库</option>
           <option v-for='(repository, index) in repositories' :key='index' :value='repository.url'>{{ repository.name }}</option>
         </select>
       </section>
-      <section aria-labelledby='raw-title'>
+      <section class='pixel-panel' aria-labelledby='raw-title'>
+        <p class='pixel-kicker'>02 / RESPONSE</p>
         <h2 id='raw-title'>原始结构化响应（已脱敏）</h2>
-        <pre id='raw' tabindex='0' v-text='raw'></pre>
+        <pre v-if='raw' id='raw' tabindex='0' v-text='raw'></pre>
+        <p v-else class='empty-response'>{{ busy ? '正在等待扫描响应…' : '选择测试仓库后，响应会显示在这里。' }}</p>
       </section>
     </div>
   </main>
 </template>
 
 <style scoped>
-  main { max-width: 72rem; margin: 2rem auto; padding: 0 1rem; }
-  nav { margin-bottom: .75rem; }
-  nav a { color: #244caa; }
   header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
-  h1, h2 { margin: 0; }
+  h2 { margin: 0; }
   h2, label { font-size: 1rem; font-weight: 600; }
-  button, select { font: inherit; padding: .6rem .8rem; border-radius: .4rem; }
-  button { color: white; background: #244caa; border: 0; cursor: pointer; }
-  button:disabled { opacity: .65; cursor: default; }
-  .panels { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); gap: 1rem; }
-  section { padding: 1rem; background: white; border: 1px solid #dbe3ef; border-radius: .75rem; }
+  .panels { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); gap: 1.25rem; align-items: start; }
   select { display: block; width: 100%; margin-top: .6rem; }
-  pre { margin-bottom: 0; padding: .75rem; min-height: 10rem; max-height: 65vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #eef2f8; }
+  pre, .empty-response { margin-bottom: 0; padding: .75rem; min-height: 10rem; border: 1px solid var(--pixel-dim); background: #f1f5e8; }
+  pre { max-height: 65vh; overflow: auto; white-space: pre-wrap; font-family: var(--pixel-mono); }
   @media (max-width: 42rem) { .panels { grid-template-columns: minmax(0, 1fr); } }
 </style>
