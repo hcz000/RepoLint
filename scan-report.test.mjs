@@ -6,6 +6,7 @@ import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader, scanLimi
 import { buildReport, sourceLink } from './scan-report.mjs';
 import { repositoryError } from './repository-error.mjs';
 import { testFixtures } from './test-fixtures.mjs';
+import { displayReport } from './scan-response.ts';
 
 const commit = '0123456789abcdef0123456789abcdef01234567';
 const repository = 'https://github.com/example/fixture.git';
@@ -99,6 +100,19 @@ test('complete project, score weights and stable deductions', async () => {
   assert.deepEqual((await scan([...dotenv].reverse())).categories, report.categories);
   assert.ok(report.categories.every(category => category.score === category.weight - category.deductions.reduce((sum, item) => sum + item.points, 0)));
   assert.ok(report.categories.flatMap(category => category.deductions).every(deduction => [...report.findings, ...report.limitations].some(item => item.id === deduction.findingId)));
+});
+
+test('frontend keeps findings but does not present scores from legacy responses without category coverage', async () => {
+  const current = await scan(fixtures.get('readme-without-instructions').files);
+  assert.notEqual(current.score, null);
+  assert.deepEqual(displayReport(current), current);
+  const legacy = { ...current, categories: current.categories.map(({ coverage, ...category }) => category) };
+  const displayed = displayReport(legacy);
+  assert.equal(displayed.score, null);
+  assert.ok(displayed.categories.every(category => category.score === null));
+  assert.deepEqual(displayed.findings, legacy.findings);
+  assert.deepEqual(displayed.categories[0].deductions, legacy.categories[0].deductions);
+  assert.notEqual(legacy.categories[0].score, null);
 });
 
 test('locations use actual lines, pin the commit and never invent missing evidence', async () => {

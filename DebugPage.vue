@@ -1,7 +1,8 @@
-<script setup>
+<script setup lang='ts'>
 import { onMounted, ref } from 'vue';
+import type { ApiError, DebugRepository } from './scan-response';
 
-const repositories = ref([]);
+const repositories = ref<DebugRepository[]>([]);
 const url = ref('');
 const status = ref('正在加载测试仓库…');
 const raw = ref('');
@@ -20,7 +21,7 @@ async function scan() {
     raw.value = await response.text();
     if (response.ok) status.value = `扫描完成 · HTTP ${response.status}`;
     else {
-      let result;
+      let result: ApiError | null;
       try { result = JSON.parse(raw.value); } catch { result = null; }
       status.value = `${result?.error ?? '扫描未完成'} · HTTP ${response.status}`;
     }
@@ -34,9 +35,13 @@ async function scan() {
 async function loadRepositories() {
   try {
     const response = await fetch('/__debug/repositories');
-    const result = await response.json();
+    const result: DebugRepository[] | ApiError | null = await response.json();
     if (!response.ok) {
-      status.value = result.error;
+      status.value = result && !Array.isArray(result) && result.error ? result.error : '测试仓库列表读取失败。';
+      return;
+    }
+    if (!Array.isArray(result)) {
+      status.value = '本地服务返回的测试仓库列表格式无效。';
       return;
     }
     repositories.value = result;

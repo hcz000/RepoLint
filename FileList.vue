@@ -1,29 +1,31 @@
-<script setup>
+<script setup lang='ts'>
 import { computed, ref } from 'vue';
+import { displayReport, type RepositoryFile, type ScanReport, type ScanResponse } from './scan-response';
 
 const url = ref('');
 const status = ref('');
 const busy = ref(false);
-const commit = ref(null);
-const files = ref([]);
+const commit = ref<string | null>(null);
+const files = ref<RepositoryFile[]>([]);
 const pageSize = 100;
 const page = ref(0);
 const pageCount = computed(() => Math.ceil(files.value.length / pageSize));
 const visibleFiles = computed(() => files.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
 const skippedLimit = ref(pageSize);
-const report = ref(null);
+const report = ref<ScanReport | null>(null);
+const missingCategoryCoverage = computed(() => report.value?.categories.some(category => !category.coverage));
 const severityLabels = { critical: '严重', high: '高', medium: '中', low: '低', info: '提示' };
 const coverageLabels = { checked: '已检查', partial: '部分检查', insufficient: '证据不足' };
-const skipLabels = { binary: '二进制', submodule: '子模块', symlink: '符号链接', generated: '生成或第三方产物', time: '超时', count: '文件数超限', 'remote-count': '远程读取文件数超限', budget: '总读取量超限', size: '单文件过大', encoding: '编码不支持', integrity: '内容与提交不一致', unavailable: '读取失败', 'long-line': '超长行（仅跳过这些行）' };
+const skipLabels: Record<string, string> = { binary: '二进制', submodule: '子模块', symlink: '符号链接', generated: '生成或第三方产物', time: '超时', count: '文件数超限', 'remote-count': '远程读取文件数超限', budget: '总读取量超限', size: '单文件过大', encoding: '编码不支持', integrity: '内容与提交不一致', unavailable: '读取失败', 'long-line': '超长行（仅跳过这些行）' };
 Object.assign(skipLabels, { 'remote-time': '远程读取超时', 'remote-budget': '远程读取量超限' });
 const skippedSummary = computed(() => {
-  const counts = new Map();
+  const counts = new Map<string, number>();
   for (const { reason } of report.value?.coverage.skipped ?? []) counts.set(reason, (counts.get(reason) ?? 0) + 1);
   return [...counts].sort((left, right) => right[1] - left[1]).map(([reason, count]) => `${skipLabels[reason] ?? reason} ${count} 项`).join('；');
 });
 
-function evidence(id) {
-  return report.value.findings.find(item => item.id === id) ?? report.value.limitations.find(item => item.id === id);
+function evidence(id: string) {
+  return report.value?.findings.find(item => item.id === id) ?? report.value?.limitations.find(item => item.id === id);
 }
 
 async function lookup() {
@@ -40,7 +42,7 @@ async function lookup() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: url.value, report: true }),
     });
-    const result = await response.json().catch(() => null);
+    const result: ScanResponse | null = await response.json().catch(() => null);
     if (!response.ok) {
       status.value = result?.error ? `${result.error}（HTTP ${response.status}）` : `本地服务返回 HTTP ${response.status}，没有提供错误说明。`;
       return;
@@ -51,7 +53,7 @@ async function lookup() {
     }
     files.value = result.files;
     commit.value = result.commit;
-    report.value = result.report ?? null;
+    report.value = result.report ? displayReport(result.report) : null;
     status.value = files.value.length ? `共 ${files.value.length} 项。` : '仓库没有已提交的文件。';
   } catch {
     status.value = '无法连接本地服务，请检查服务是否正在运行。';
@@ -88,6 +90,7 @@ async function lookup() {
       <p class='pixel-kicker'>03 / READINESS</p>
       <h2 id='score-title'>接入就绪度</h2>
       <p class='score-value' :class='{ pending: report.score === null }'>{{ report.score === null ? '覆盖不足，暂不评分' : report.score + ' / ' + report.maxScore }}</p>
+      <p v-if='missingCategoryCoverage'>当前响应没有完整的分项覆盖数据。请重启更新后的本地服务，再重新扫描。</p>
       <p>规则版本 {{ report.version }}。{{ report.scoring }}</p>
       <p>完整检查 {{ report.coverage.complete }} / {{ report.coverage.total }} 项，部分检查 {{ report.coverage.partial }} 项。</p>
       <p v-if='skippedSummary'>未完整检查原因：{{ skippedSummary }}。</p>
@@ -99,13 +102,13 @@ async function lookup() {
       <div class='category-grid'>
       <details v-for='category in report.categories' :key='category.id' class='score-category'>
         <summary>
-          {{ category.label }}（{{ category.weight }} 分）：{{ coverageLabels[category.coverage.state] }}
+          {{ category.label }}（{{ category.weight }} 分）：{{ category.coverage ? coverageLabels[category.coverage.state] : '未提供覆盖数据' }}
           <template v-if='category.score !== null'> · {{ category.score }} / {{ category.weight }}</template>
           <span v-if='category.score !== null' class='pixel-meter' aria-hidden='true'>
             <span v-for='step in 10' :key='step' :style='{ "--fill": Math.max(0, Math.min(100, (category.score / category.weight * 10 - step + 1) * 100)) + "%" }'></span>
           </span>
         </summary>
-        <p>完整检查 {{ category.coverage.complete }} / {{ category.coverage.total }} 项，部分检查 {{ category.coverage.partial }} 项。</p>
+        <p v-if='category.coverage'>完整检查 {{ category.coverage.complete }} / {{ category.coverage.total }} 项，部分检查 {{ category.coverage.partial }} 项。</p>
         <ul v-if='category.deductions.length'>
           <li v-for='deduction in category.deductions' :key='deduction.code'>
             规则扣 {{ deduction.rulePoints }} 分，实际扣 {{ deduction.points }} 分：{{ deduction.reason }}

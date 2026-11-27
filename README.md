@@ -29,7 +29,7 @@ RepoLint 是本地网页工具，对公开 Git 仓库做静态检查，展示文
 
 ## 启动
 
-需要 Node.js 22.12+（22.x）或 Node.js 24+，以及 PATH 中可用的 Git。首页和调试页使用 Vue，改动前端后需重新构建。
+需要 Node.js 22.12+（22.x）或 Node.js 24+，以及 PATH 中可用的 Git。首页和调试页使用 Vue 与 TypeScript，构建前会检查类型；改动前端后需重新构建。
 
 ```sh
 npm ci
