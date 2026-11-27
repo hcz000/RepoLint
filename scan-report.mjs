@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { adapterForRepository } from './repository-adapters.mjs';
 import { priority } from './scan-input.mjs';
@@ -127,7 +128,7 @@ export function safePath(path) {
 
 export function sourceLink(repository, commit, path, line) {
   const adapter = repository && adapterForRepository(repository);
-  if (!adapter) return null;
+  if (!adapter || safePath(repository) !== repository) return null;
   if (path && safePath(path) !== path) return null;
   return adapter.sourceLink(repository, commit, path, line);
 }
@@ -138,6 +139,10 @@ export function buildReport(entries, input, { repository = null, commit = null }
   const treeUrl = sourceLink(repository, commit);
   const findings = [];
   const limitations = [];
+  const plans = { install: new Map(), start: new Map() };
+  const truncatedPlans = new Set();
+  const sensitiveReadmeLines = new Map();
+  const excluded = new Set(skipped.map(item => item.path));
   const counts = new Map();
   const readable = path => (documents.get(path)?.findIndex(line => line !== null && line.trim()) ?? -1) + 1;
   const rootEntries = entries.filter(entry => !entry.path.includes('/') && !entry.path.startsWith('\0') && !entry.submodule && entry.mode !== '120000');
@@ -155,13 +160,38 @@ export function buildReport(entries, input, { repository = null, commit = null }
     if (points && !deduction) {
       score.deductions.push({ code, rulePoints: points, findingId: id, reason });
     }
-    if (counts.get(code) > 20) return;
+    if (counts.get(code) > 20) return null;
     const safe = path && safePath(path);
     const url = path && line ? sourceLink(repository, commit, path, line) : null;
     const location = url ? { path: safe, line, url, context: isContext } : null;
     const item = { id, category, code, severity, reason, fix, location };
     if (location) findings.push(item);
     else limitations.push({ ...item, path: safe || null, url: treeUrl });
+    return id;
+  }
+
+  function contractPlan(kind, cwd, command, targets, status, line, issues = []) {
+    if (!commit || !readme) return;
+    const url = sourceLink(repository, commit, readme.path, line);
+    if (!sensitiveReadmeLines.has(line)) sensitiveReadmeLines.set(line, Boolean(secretSignals(readmeLines[line - 1] ?? '').length));
+    const restricted = !url || cwd && safePath(cwd) !== cwd || targets.some(path => safePath(path) !== path) ||
+      secretSignals(command ?? '').length || sensitiveReadmeLines.get(line);
+    const folder = restricted ? null : cwd === null ? null : cwd.replace(/\/$/, '') || '.';
+    const publicCommand = restricted ? null : command;
+    const paths = restricted ? [] : [...new Set(targets)];
+    const publicStatus = restricted ? 'unknown' : status;
+    const id = `${kind}-${createHash('sha256').update(JSON.stringify([folder, publicCommand ?? paths])).digest('hex').slice(0, 16)}`;
+    const existing = plans[kind].get(id);
+    const evidence = url ? { path: readme.path, line, url } : { path: safePath(readme.path), line: null, url: treeUrl };
+    if (existing) {
+      if (existing.evidence.length < 20 && !existing.evidence.some(item => item.line === evidence.line)) existing.evidence.push(evidence);
+      existing.issues = [...new Set([...existing.issues, ...issues.filter(Boolean)])];
+      if (existing.status !== publicStatus) existing.status = 'unknown';
+    } else if (plans[kind].size < 120) {
+      plans[kind].set(id, { id, cwd: folder, command: publicCommand, source: 'readme', targets: paths,
+        platforms: paths.some(path => /\.(?:bat|cmd|vbs)$/i.test(path)) ? ['windows'] : [], requiredServices: [],
+        status: publicStatus, confidence: publicStatus === 'unknown' ? 'unsupported' : 'declared', evidence: [evidence], issues: issues.filter(Boolean) });
+    } else truncatedPlans.add(kind);
   }
 
   for (const { path } of entries) {
@@ -242,6 +272,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
   const rootStartup = [...documents].some(([path, lines]) => /^(?:start|run|serve)\.(?:sh|bat|cmd|ps1|vbs)$/i.test(path) && lines.some(line => line?.trim()) || /^makefile$/i.test(path) && lines.some(line => /^(?:run|start|serve)\s*:/.test(line ?? '')));
   const startNames = ['start', 'dev', 'serve'];
   const packageCommand = /\b(?:npm\s+(?:run\s+([\w:-]+)|(start)\b)|(?:pnpm|yarn|bun)\s+(?:run\s+([\w:-]+)|(start|dev|serve)\b))/gi;
+  const contractInstall = /\b(?:npm\s+(?:ci|install)|(?:pnpm|yarn|bun)\s+install|(?:pip3?|python3?\s+-m\s+pip)\s+install\s+-r\s+([\w./-]+\.txt))(?=\s*(?:$|`|\.(?:\s|$)))/gi;
   const isStartup = name => /^(?:start|dev|serve|run|preview)(?::|$)/i.test(name);
   const nonStartup = name => /^(?:(?:pre|post)?install|setup|build|compile|bundle|test|lint|format|check)(?:[:_.-]|$)/i.test(name);
   const isExplicitStart = line => /\b(?:start(?:up)?|launch|serve)\b|启动|运行服务/i.test(line);
@@ -276,43 +307,76 @@ export function buildReport(entries, input, { repository = null, commit = null }
         folder = changeDirectory(folder, line);
         return;
       }
+      for (const [match, cwd] of commandsWithFolder(line, contractInstall, folder)) {
+        const target = cwd === null ? null : relativePath(cwd, match[1] ?? 'package.json');
+        const command = match[0].replace(/\s+/g, ' ');
+        const requireLock = /^npm ci$/i.test(command);
+        const lock = requireLock && cwd !== null ? [`${cwd}package-lock.json`, `${cwd}npm-shrinkwrap.json`].find(path => filePaths.has(path)) : null;
+        const status = !target || excluded.has(target) ? 'unknown' : !filePaths.has(target) ? 'blocked' : requireLock && (!lock || excluded.has(lock)) ? 'unknown' : 'resolved';
+        contractPlan('install', cwd, command, [target, lock].filter(Boolean), status, index + 1);
+      }
       for (const [match, cwd] of commandsWithFolder(line, packageCommand, folder)) {
         const name = match.slice(1).find(Boolean);
+        const startup = !nonStartup(name) && (isStartup(name) || isExplicitStart(line));
+        const trailing = line.slice(match.index + match[0].length).trim();
+        const command = /^(?:$|`|\.(?:\s|$))/.test(trailing) ? match[0].replace(/\s+/g, ' ') : null;
         if (cwd === null) {
-          if (isStartup(name)) unknownFolder(index);
+          if (startup) {
+            unknownFolder(index);
+            contractPlan('start', cwd, command, [], 'unknown', index + 1);
+          }
           continue;
         }
         const manifest = `${cwd}package.json`;
         const manifestLines = documents.get(manifest);
         if (filePaths.has(manifest) && (!manifestLines || manifestLines.includes(null))) {
-          incompleteStartup ||= isStartup(name);
+          incompleteStartup ||= startup;
+          if (startup) contractPlan('start', cwd, command, [manifest], 'unknown', index + 1);
           continue;
         }
         if (!packageScripts.has(manifest)) packageScripts.set(manifest, readJson(manifestLines)?.scripts ?? null);
         const body = scriptBody(name, packageScripts.get(manifest));
+        const dependencies = body ? [...body.matchAll(localCommand)].map(target => relativePath(cwd, target[1] ?? target[2])).filter(Boolean) : [];
         if (body && !missingTargets(body, cwd)) {
           if (nonStartup(name)) continue;
-          if (isStartup(name) || isExplicitStart(line)) documentedStartup = true;
-          else unknownCommand(index);
+          if (startup) {
+            documentedStartup = true;
+            const status = command && dependencies.length && dependencies.every(path => !excluded.has(path)) ? 'resolved' : 'unknown';
+            contractPlan('start', cwd, command, [manifest, ...dependencies], status, index + 1);
+          } else {
+            unknownCommand(index);
+            contractPlan('start', cwd, command, [manifest, ...dependencies], 'unknown', index + 1);
+          }
           continue;
         }
-        report('documentation', 'DOC-NPM-SCRIPT', 'high', 8, 'README 引用的包脚本未定义，或其可定位入口不在仓库内。', '修正文档命令，或补充对应脚本与入口。', readme.path, index + 1);
+        const issue = report('documentation', 'DOC-NPM-SCRIPT', 'high', 8, 'README 引用的包脚本未定义，或其可定位入口不在仓库内。', '修正文档命令，或补充对应脚本与入口。', readme.path, index + 1);
+        if (startup) contractPlan('start', cwd, command, [manifest, ...dependencies], !command || filePaths.has(manifest) && readJson(manifestLines) === null ? 'unknown' : 'blocked', index + 1, [issue]);
       }
       const targets = [...commandsWithFolder(line, localCommand, folder)].flatMap(([match, cwd]) => {
         const path = match[1] ?? match[2];
         const filename = base(normalize(path));
         if (nonStartup(filename) || /^\s+(?:install|build|check|test)\b/i.test(line.slice(match.index + match[0].length))) return [];
-        if (cwd === null) return [null];
+        const trailing = line.slice(match.index + match[0].length).trim();
+        const command = /^(?:$|`|\.(?:\s|$))/.test(trailing) ? match[0].trim().replace(/^`/, '').replace(/\s+/g, ' ') : null;
+        if (cwd === null) {
+          contractPlan('start', cwd, command, [], 'unknown', index + 1);
+          return [null];
+        }
         const target = relativePath(cwd, path);
-        if (!filePaths.has(target)) return [false];
+        if (!filePaths.has(target)) {
+          const issue = report('documentation', 'DOC-ENTRY-TARGET', 'high', 8, 'README 启动命令引用了未提交的本地入口。', '修正文件路径，或补充对应入口文件。', readme.path, index + 1);
+          contractPlan('start', cwd, command, target ? [target] : [], command ? 'blocked' : 'unknown', index + 1, [issue]);
+          return [false];
+        }
         if (!documents.has(target) || !/\.(?:bat|cmd)$/i.test(filename) && !/^(?:start|run|serve|dev|app|main|server|manage)(?:[.-]|$)/i.test(filename) && !isExplicitStart(line)) {
           unknownCommand(index);
+          contractPlan('start', cwd, command, [target], 'unknown', index + 1);
           return [];
         }
+        contractPlan('start', cwd, command, [target], command && !excluded.has(target) ? 'resolved' : 'unknown', index + 1);
         return [true];
       });
       if (targets.includes(null)) unknownFolder(index);
-      if (targets.includes(false)) report('documentation', 'DOC-ENTRY-TARGET', 'high', 8, 'README 启动命令引用了未提交的本地入口。', '修正文件路径，或补充对应入口文件。', readme.path, index + 1);
       if (targets.length && targets.every(Boolean)) documentedStartup = true;
       const launch = launchCommand.exec(line);
       if (launch) {
@@ -448,7 +512,6 @@ export function buildReport(entries, input, { repository = null, commit = null }
     }
   }
   const unlocated = limitations.length;
-  const excluded = new Set(skipped.map(item => item.path));
   for (const category of scores) {
     const relevant = entries.filter(({ path }) => category.id === 'documentation'
       ? path.startsWith('\0') || priority(path) === 0 || priority(path) === 2
@@ -462,8 +525,19 @@ export function buildReport(entries, input, { repository = null, commit = null }
   }
   const provisional = scores.some(item => item.score === null);
   const total = provisional ? null : scores.reduce((sum, item) => sum + item.score, 0);
+  const installPlans = [...plans.install.values()];
+  const startPlans = [...plans.start.values()];
+  const readmeCovered = Boolean(readme && documents.has(readme.path) && !excluded.has(readme.path));
+  const selection = (kind, candidates) => !readmeCovered || truncatedPlans.has(kind) ? 'unknown' :
+    candidates.length > 1 ? 'ambiguous' : candidates[0]?.status ?? 'unknown';
+  const contract = {
+    schemaVersion: '1-preview', repository: repository && safePath(repository) === repository ? repository.replace(/\.git$/i, '') : null, commit,
+    installPlans, startPlans,
+    coverage: { install: selection('install', installPlans), start: selection('start', startPlans),
+      readme: readmeCovered ? 'checked' : 'unknown', truncated: [...truncatedPlans] },
+  };
   return {
-    version, commit, treeUrl, score: total, maxScore: 100, provisional,
+    version, commit, treeUrl, score: total, maxScore: 100, provisional, contract,
     scoring: '各项从满分起算；同一规则最多扣一次，各项最低 0 分。覆盖不足时不出正式分数，只列已确认的扣分及证据。静态检查不代表已验证项目能运行。',
     categories: scores, findings: findings.sort((left, right) => severityOrder.indexOf(left.severity) - severityOrder.indexOf(right.severity)), limitations,
     omittedFindings: [...counts].filter(([, count]) => count > 20).map(([code, count]) => ({ code, count: count - 20 })),

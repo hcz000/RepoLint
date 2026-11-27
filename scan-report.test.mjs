@@ -153,6 +153,46 @@ test('README launch commands resolve package scripts and entry files in their wo
   assert.equal(unread.score, null);
 });
 
+test('contract preview keeps plan coverage independent of unrelated binaries and pins evidence', async () => {
+  const files = [
+    { path: 'README.md', content: '```sh\ncd web\nnpm ci\nnpm start\n```' },
+    { path: 'web/package.json', content: '{"scripts":{"start":"node app.js"}}' },
+    { path: 'web/package-lock.json', content: '{}' }, { path: 'web/app.js', content: 'export {}' },
+    { path: 'logo.png' },
+  ];
+  const { contract, score } = await scan(files);
+  assert.equal(score, null);
+  assert.equal(contract.schemaVersion, '1-preview');
+  assert.equal(contract.coverage.install, 'resolved');
+  assert.equal(contract.coverage.start, 'resolved');
+  const [plan] = contract.startPlans;
+  assert.deepEqual([plan.cwd, plan.command, plan.status, ...plan.targets], ['web', 'npm start', 'resolved', 'web/package.json', 'web/app.js']);
+  assert.deepEqual(plan.evidence, [{ path: 'README.md', line: 4, url: `${repository.slice(0, -4)}/blob/${commit}/README.md#L4` }]);
+  assert.deepEqual((await scan([...files].reverse())).contract, contract);
+  const blocked = (await scan(files.filter(file => file.path !== 'web/app.js'))).contract.startPlans[0];
+  assert.equal(blocked.status, 'blocked');
+  assert.deepEqual(blocked.issues, ['DOC-NPM-SCRIPT-1']);
+  const unknown = (await scan([...files.filter(file => file.path !== 'web/app.js'), { path: 'web/app.js', bytes: Buffer.from([0]) }])).contract.startPlans[0];
+  assert.equal(unknown.status, 'unknown');
+});
+
+test('contract preview exposes rather than resolves competing Python startup candidates', async () => {
+  const files = [
+    { path: 'README.md', content: '`pip install -r requirements.txt`\n`python app.py`\n`python server.py`' },
+    { path: 'requirements.txt', content: 'fixture==1.0' },
+    { path: 'app.py', content: 'pass' }, { path: 'server.py', content: 'pass' },
+  ];
+  const { contract } = await scan(files);
+  assert.equal(contract.installPlans[0].command, 'pip install -r requirements.txt');
+  assert.equal(contract.coverage.start, 'ambiguous');
+  assert.equal(contract.startPlans.length, 2);
+  const secret = ['sk', 'FAKE-TEST-REDACT-CONTRACT'].join('-');
+  const result = await scan([{ ...files[0], content: `API_KEY=${secret} python app.py` }, ...files.slice(1)]);
+  assert.equal(result.contract.startPlans[0].status, 'unknown');
+  assert.equal(result.contract.startPlans[0].command, null);
+  assert.ok(!JSON.stringify(result).includes(secret));
+});
+
 test('frontend keeps findings but does not present scores from legacy responses without category coverage', async () => {
   const current = await scan(fixtures.get('readme-without-instructions').files);
   assert.notEqual(current.score, null);
