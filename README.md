@@ -97,7 +97,7 @@ node backend/cli/setup-cli.mjs compare --json --local . --repository <公开仓�
 
 ## 本地调试
 
-在项目根目录创建 `debug-repositories.json`，把示例中的名称和链接换成自己的公开测试仓库：
+调试页默认提供 `octocat/Hello-World`。如需替换下拉列表，可在项目根目录创建 `debug-repositories.json`，写入自己的公开测试仓库；文件不存在或配置为空数组时仍使用内置示例：
 
 ```json
 [

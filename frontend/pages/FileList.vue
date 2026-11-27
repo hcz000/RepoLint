@@ -3,8 +3,12 @@ import { computed, ref } from 'vue';
 import { displayReport, isAiReview, isScanReport, isSetupContract, type AiReview, type RepositoryFile, type ScanReport, type ScanResponse } from '../api/scan-response';
 
 const url = ref('');
+const exampleUrl = 'https://github.com/octocat/Hello-World';
 const status = ref('');
 const busy = ref(false);
+const attemptUrl = ref('');
+const scanFailed = ref(false);
+const scannedUrl = ref('');
 const commit = ref<string | null>(null);
 const files = ref<RepositoryFile[]>([]);
 const pageSize = 100;
@@ -17,6 +21,7 @@ const aiReview = ref<AiReview | null>(null);
 const aiSnapshot = ref<string | null>(null);
 const aiBusy = ref(false);
 const aiStatus = ref('');
+const scoreDetails = ref<HTMLDetailsElement | null>(null);
 const contract = computed(() => isSetupContract(report.value?.contract) ? report.value.contract : null);
 const contractStatuses = { resolved: '静态一致', blocked: '确认不一致', ambiguous: '存在多个候选', unknown: '无法确认' };
 const contractGroups = computed(() => contract.value ? [
@@ -35,6 +40,11 @@ function exportContract() {
 }
 const missingCategoryCoverage = computed(() => report.value?.categories.some(category => !category.coverage));
 const severityLabels = { critical: '严重', high: '高', medium: '中', low: '低', info: '提示' };
+const severityOrder = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+const topRisks = computed(() => report.value ? [...report.value.findings, ...report.value.limitations]
+  .filter(item => item.severity !== 'info')
+  .sort((left, right) => severityOrder[left.severity] - severityOrder[right.severity])
+  .slice(0, 3) : []);
 const coverageLabels = { checked: '已检查', partial: '部分检查', insufficient: '证据不足' };
 const skipLabels: Record<string, string> = { binary: '二进制', submodule: '子模块', symlink: '符号链接', generated: '生成或第三方产物', time: '超时', count: '文件数超限', 'remote-count': '远程读取文件数超限', budget: '总读取量超限', size: '单文件过大', encoding: '编码不支持', integrity: '内容与提交不一致', unavailable: '读取失败', 'long-line': '超长行（仅跳过这些行）' };
 Object.assign(skipLabels, { 'remote-time': '远程读取超时', 'remote-budget': '远程读取量超限', 'lfs-pointer': '仅有 Git LFS 指针，未读取实际内容', 'path-encoding': '路径不是有效 UTF-8' });
@@ -48,39 +58,54 @@ function evidence(id: string) {
   return report.value?.findings.find(item => item.id === id) ?? report.value?.limitations.find(item => item.id === id);
 }
 
+function scanRepository(repository: string) {
+  if (busy.value) return;
+  url.value = repository;
+  return lookup();
+}
+
 async function lookup() {
   if (busy.value) return;
+  const repository = url.value.trim();
+  attemptUrl.value = repository;
+  scanFailed.value = false;
   busy.value = true;
-  commit.value = null;
-  files.value = [];
-  page.value = 0;
-  skippedLimit.value = pageSize;
-  report.value = null;
-  aiReview.value = null;
-  aiSnapshot.value = null;
-  aiStatus.value = '';
   status.value = '正在静态扫描仓库…';
   try {
     const response = await fetch('/api/files', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: url.value, report: true, aiSnapshot: true }),
+      body: JSON.stringify({ url: repository, report: true, aiSnapshot: true }),
     });
     const result: ScanResponse | null = await response.json().catch(() => null);
     if (!response.ok) {
+      scanFailed.value = true;
       status.value = result?.error ? `${result.error}（HTTP ${response.status}）` : `本地服务返回 HTTP ${response.status}，没有提供错误说明。`;
       return;
     }
-    if (!Array.isArray(result?.files)) {
+    if (!Array.isArray(result?.files) || (result.commit !== null && typeof result.commit !== 'string')) {
+      scanFailed.value = true;
       status.value = '本地服务返回的文件清单格式无效。';
       return;
     }
+    const nextReport = isScanReport(result.report) ? displayReport(result.report) : null;
+    if (!nextReport && report.value) {
+      scanFailed.value = true;
+      status.value = '本次检查报告缺失或格式无效。';
+      return;
+    }
+    scannedUrl.value = repository;
+    page.value = 0;
+    skippedLimit.value = pageSize;
     files.value = result.files;
     commit.value = result.commit;
-    report.value = isScanReport(result.report) ? displayReport(result.report) : null;
+    report.value = nextReport;
+    aiReview.value = null;
+    aiStatus.value = '';
     aiSnapshot.value = typeof result.aiSnapshot === 'string' ? result.aiSnapshot : null;
     status.value = !report.value ? `文件清单可用（${files.value.length} 项），但检查报告缺失或格式无效。` :
       files.value.length ? `共 ${files.value.length} 项。` : '仓库没有已提交的文件。';
   } catch {
+    scanFailed.value = true;
     status.value = '无法连接本地服务，请检查服务是否正在运行。';
   } finally {
     busy.value = false;
@@ -129,13 +154,41 @@ async function requestAiReview() {
       <p class='pixel-kicker'>02 / INPUT</p>
       <label for='url'>公开仓库 HTTPS 链接</label>
       <div class='controls'>
-        <input id='url' v-model='url' type='url' required maxlength='2048' placeholder='https://github.com/owner/repo'>
-        <button :disabled='busy'>{{ busy ? '扫描中…' : '扫描仓库' }}</button>
+        <input id='url' v-model.trim='url' type='url' required maxlength='2048' :disabled='busy' placeholder='https://github.com/owner/repo'>
+        <button type='submit' :disabled='busy'>{{ busy ? '扫描中…' : '扫描仓库' }}</button>
+        <button type='button' :disabled='busy' @click='scanRepository(exampleUrl)'>试用示例仓库</button>
       </div>
     </form>
     <p id='status' class='pixel-status' role='status'>{{ status || '等待仓库链接。' }}</p>
+    <div v-if='scanFailed' class='pixel-panel'>
+      <p>未能完成检查：<code>{{ attemptUrl }}</code></p>
+      <button type='button' @click='scanRepository(attemptUrl)'>重试该仓库</button>
+    </div>
+    <section v-if='report' class='pixel-panel' aria-labelledby='overview-title'>
+      <p class='pixel-kicker'>03 / SCAN SUMMARY</p>
+      <h2 id='overview-title'>接入就绪度</h2>
+      <p v-if='busy || scanFailed' class='pixel-status'>以下为上次成功的报告，不是本次扫描结果。</p>
+      <p><code>{{ contract?.repository ?? scannedUrl }}</code> · 提交 <code>{{ commit ?? '无提交' }}</code></p>
+      <p class='score-value' :class='{ pending: report.score === null }'>{{ report.score === null ? '覆盖不足，暂不评分' : report.score + ' / ' + report.maxScore }}</p>
+      <p>这是静态检查结果，不代表项目已验证可运行。<a href='#score-details' @click='scoreDetails && (scoreDetails.open = true)'>查看评分与扣分明细</a></p>
+      <ul class='category-grid overview-categories'>
+        <li v-for='category in report.categories' :key='category.id' class='score-category'>
+          <strong>{{ category.label }}</strong> · {{ category.score === null ? '未评分' : category.score + ' / ' + category.weight }}
+          <div>{{ category.coverage ? coverageLabels[category.coverage.state] : '未提供覆盖数据' }}</div>
+        </li>
+      </ul>
+      <h3>主要风险</h3>
+      <ol v-if='topRisks.length'>
+        <li v-for='item in topRisks' :key='item.id'>
+          <strong :class='`severity-${item.severity}`'>{{ severityLabels[item.severity] }}</strong> ·
+          <a :href='`#risk-${item.id}`'>{{ item.reason }}</a>
+        </li>
+      </ol>
+      <p v-else>已覆盖范围内未发现需优先处理的风险。</p>
+      <a href='#risk-title'>查看全部风险和证据</a>
+    </section>
     <section v-if='report' class='pixel-panel' aria-labelledby='contract-title'>
-      <p class='pixel-kicker'>03 / SETUP CONTRACT</p>
+      <p class='pixel-kicker'>04 / SETUP CONTRACT</p>
       <h2 id='contract-title'>安装与启动契约</h2>
       <p v-if='!contract'>当前响应没有可用的契约预览。文件清单和旧报告仍可查看。</p>
       <template v-else>
@@ -175,7 +228,7 @@ async function requestAiReview() {
       <h2 id='ai-title'>AI 接手建议</h2>
       <p>点击后仅向已配置的 AI 服务发送检查状态、规则编号等结构化数据，不发送仓库原文、命令、路径或链接。AI 只为建议排序，不参与评分。</p>
       <p v-if='!aiSnapshot'>AI 未启用，或本次报告没有可定位的证据。</p>
-      <button v-else-if='!aiReview' type='button' :disabled='aiBusy' @click='requestAiReview'>{{ aiBusy ? '复核中…' : '获取 AI 建议' }}</button>
+      <button v-else-if='!aiReview' type='button' :disabled='busy || aiBusy' @click='requestAiReview'>{{ aiBusy ? '复核中…' : '获取 AI 建议' }}</button>
       <p v-if='aiStatus' class='pixel-status' role='status'>{{ aiStatus }}</p>
       <template v-if='aiReview'>
         <p>建议排序：{{ aiReview.provider === 'openai' ? 'OpenAI' : '阿里云百炼' }}</p>
@@ -186,9 +239,8 @@ async function requestAiReview() {
         </li></ol>
       </template>
     </section>
-    <details v-if='report' class='pixel-panel score-panel'>
-      <summary>兼容评分与文件覆盖明细</summary>
-      <p class='score-value' :class='{ pending: report.score === null }'>{{ report.score === null ? '覆盖不足，暂不评分' : report.score + ' / ' + report.maxScore }}</p>
+    <details v-if='report' ref='scoreDetails' class='pixel-panel score-panel'>
+      <summary id='score-details'>评分、扣分与文件覆盖明细</summary>
       <p v-if='missingCategoryCoverage'>当前响应没有完整的分项覆盖数据。请重启更新后的本地服务，再重新扫描。</p>
       <p>规则版本 {{ report.version }}。{{ report.scoring }}</p>
       <p>完整检查 {{ report.coverage.complete }} / {{ report.coverage.total }} 项，部分检查 {{ report.coverage.partial }} 项。</p>
@@ -219,7 +271,7 @@ async function requestAiReview() {
       </div>
     </details>
     <section v-if='report' class='pixel-panel risk-panel' aria-labelledby='risk-title'>
-      <p class='pixel-kicker'>04 / FINDINGS</p>
+      <p class='pixel-kicker'>05 / FINDINGS</p>
       <h2 id='risk-title'>契约问题与其他风险</h2>
       <p v-if='!report.findings.length'>在已覆盖范围内没有可定位的发现。</p>
       <ol v-else>
@@ -245,7 +297,7 @@ async function requestAiReview() {
       </ul>
     </section>
     <section v-if='commit' id='results' class='pixel-panel' aria-label='文件清单'>
-      <p class='pixel-kicker'>05 / FILE TREE</p>
+      <p class='pixel-kicker'>06 / FILE TREE</p>
       <details>
         <summary>文件清单（{{ files.length }} 项）</summary>
         <p>提交：<code id='commit'>{{ commit }}</code></p>
@@ -307,6 +359,7 @@ async function requestAiReview() {
   .score-value { margin: 0; font: 900 clamp(1.75rem, 5vw, 3rem)/1.2 var(--pixel-mono); }
   .score-value.pending { font: 750 1.25rem/1.4 system-ui, sans-serif; }
   .category-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-top: 1rem; align-items: start; }
+  .overview-categories { padding: 0; list-style: none; }
   .score-category { border: 1px solid var(--pixel-ink); padding: .7rem; background: #f1f5e8; }
   .pixel-meter { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 3px; margin-top: .55rem; }
   .pixel-meter span { height: .55rem; border: 1px solid #55715b; background: linear-gradient(90deg, #396d42 var(--fill), var(--pixel-paper) var(--fill)); }

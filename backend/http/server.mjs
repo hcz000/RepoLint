@@ -11,6 +11,9 @@ export { listFiles };
 
 const dist = new URL('../../dist/', import.meta.url);
 const debugConfig = new URL('../../debug-repositories.json', import.meta.url);
+const defaultDebugRepositories = [
+  { name: 'GitHub 示例 · octocat/Hello-World', url: 'https://github.com/octocat/Hello-World' },
+];
 const host = '127.0.0.1';
 const port = Number(process.env.PORT ?? 3000);
 const responseBytes = 16 * 1024 * 1024;
@@ -32,7 +35,7 @@ async function debugRepositories(response) {
   try {
     content = await readFile(debugConfig, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') return json(response, 200, []);
+    if (error.code === 'ENOENT') return json(response, 200, defaultDebugRepositories);
     return json(response, 500, { error: '无法读取 debug-repositories.json，请检查文件权限。' });
   }
   try {
@@ -43,7 +46,7 @@ async function debugRepositories(response) {
       if (!url || typeof entry?.name !== 'string' || !entry.name.trim()) throw new Error();
       return { name: entry.name.trim(), url };
     });
-    return json(response, 200, repositories);
+    return json(response, 200, repositories.length ? repositories : defaultDebugRepositories);
   } catch {
     return json(response, 500, { error: 'debug-repositories.json 格式有误：请提供包含 name 和公开仓库 HTTPS 链接 url 的 JSON 数组。' });
   }
