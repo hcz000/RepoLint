@@ -3,10 +3,12 @@ import { adapterForRepository } from '../repository/repository-adapters.mjs';
 
 export const scanLimits = { fileBytes: 1024 * 1024, totalBytes: 8 * 1024 * 1024, files: 120, milliseconds: 45_000, lineLength: 64 * 1024, concurrency: 4 };
 export const gitScanLimits = { ...scanLimits, totalBytes: 32 * 1024 * 1024, files: 20_000, milliseconds: 60_000, remoteFiles: scanLimits.files, remoteBytes: scanLimits.totalBytes, remoteMilliseconds: scanLimits.milliseconds, batchFiles: 32 };
-const generated = /(?:^|\/)(?:node_modules|vendor|dist|generated|__generated__|coverage)(?:\/|$)|\.min\.(?:js|css)$/i;
+const generated = /(?:^|\/)(?:node_modules|vendor|dist|generated|__generated__|coverage)(?:\/|$)|\.min\.js$/i;
 const binary = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|jar|wasm|exe|dll|woff2?|ttf|mp[34]|bin)$/i;
 const basename = path => path.split('/').at(-1);
 const lfsPointer = /^version https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\r?\n(?:ext-\d+-[\w.-]+ sha256:[a-f0-9]{64}\r?\n)*oid sha256:[a-f0-9]{64}\r?\nsize \d+\r?\n?$/;
+
+export const isStylesheet = path => /\.css$/i.test(path);
 
 export function priority(path) {
   if (/^(?:readme(?:\.[^.]+)?|package\.json|pyproject\.toml|requirements[^/]*\.txt|setup\.(?:py|cfg)|pipfile|cargo\.toml|go\.mod|pom\.xml|gemfile|composer\.json|build\.gradle(?:\.kts)?|[^/]+\.csproj|pnpm-workspace\.yaml)$/i.test(basename(path))) return 0;
@@ -132,7 +134,8 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
   const groups = [[], [], [], []];
   const ordered = [...entries].sort((left, right) => Number(left.path.includes('/')) - Number(right.path.includes('/')) || (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
   for (const entry of ordered) {
-    const reason = entry.path.startsWith('\0') ? 'path-encoding' : entry.submodule ? 'submodule' : entry.mode === '120000' ? 'symlink' : generated.test(entry.path) ? 'generated' : binary.test(entry.path) ? 'binary' : null;
+    const reason = entry.path.startsWith('\0') ? 'path-encoding' : entry.submodule ? 'submodule' : entry.mode === '120000' ? 'symlink' :
+      !isStylesheet(entry.path) && generated.test(entry.path) ? 'generated' : binary.test(entry.path) ? 'binary' : null;
     if (reason) skipped.push({ path: entry.path, reason });
     else groups[priority(entry.path)].push(entry);
   }

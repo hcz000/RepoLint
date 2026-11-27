@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { adapterForRepository } from '../repository/repository-adapters.mjs';
-import { priority } from './scan-input.mjs';
+import { isStylesheet, priority } from './scan-input.mjs';
 
-const version = '2.6.0';
+const version = '2.6.1';
 const categories = [
   ['documentation', '接手资料完整度', 40], ['windows', 'Windows 兼容性', 15],
   ['paths', '硬编码路径', 15], ['secrets', '凭据风险', 30],
@@ -548,6 +548,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
   }
   for (const [path, lines] of documents) {
     const test = testPath.test(path);
+    const stylesheet = isStylesheet(path);
     const doc = readmeName.test(base(path)) || /\.(?:md|rst|adoc)$/i.test(path);
     const jsExpressions = /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte)$/i.test(path);
     const sandbox = /sandbox.*(?:profile|allowlist)/i.test(path);
@@ -557,19 +558,24 @@ export function buildReport(entries, input, { repository = null, commit = null }
       const fixedProfile = /(?:^|\/)install\.(?:cmd|bat|ps1)$/i.test(path) && /(?:%USERPROFILE%|\$env:USERPROFILE)[\\/]AppData[\\/]/i.test(line);
       const comment = /^\s*(?:\/\/|\/\*|\*\s|#(?![!])|<!--|--\s|REM\s|::)/i.test(line);
       const use = /\b(?:path|directory|folder|dir|root|file|target|workdir|cd|open|readFile|writeFile|copy|chmod|load|chdir)\b|\b(?:file|dir|folder|root|path)\s*[:=]/i.test(line);
+      const assetOffsets = stylesheet ? new Set(Array.from(pathSource.matchAll(/\burl\(\s*/gi), match => match.index + match[0].length)) : null;
       let convention = false;
       let localPath = fixedProfile;
-      for (const [match] of pathSource.matchAll(pathLiteral)) {
-        const value = match.replace(/^["'`]|["'`]$/g, '');
+      let assetUse = false;
+      for (const match of pathSource.matchAll(pathLiteral)) {
+        const value = match[0].replace(/^["'`]|["'`]$/g, '');
         if (value === '/users' || value === '/users/') continue;
         if (/^\/(?:usr|etc|tmp|var|dev|proc|sys|bin|sbin)(?:[\/"'`]|$)/i.test(value) && !/^\/var\/(?:home|users)\//i.test(value)) convention = true;
-        else if (use || /^[A-Za-z]:|^\/(?:Users|home|private\/var|var\/(?:home|users)|opt|srv)/i.test(value)) localPath = true;
+        else if (use || /^[A-Za-z]:|^\/(?:Users|home|private\/var|var\/(?:home|users)|opt|srv)/i.test(value)) {
+          localPath = true;
+          if (assetOffsets?.has(match.index) || /^["']$/.test(pathSource[match.index - 1] ?? '') && assetOffsets?.has(match.index - 1)) assetUse = true;
+        }
       }
       if (localPath || convention) {
         convention &&= !localPath;
-        const context = doc || comment || sandbox || convention || (!test && !use && !fixedProfile);
+        const context = doc || comment || sandbox || convention || (!test && !use && !assetUse && !fixedProfile);
         report('paths', context ? 'PATH-CONTEXT' : test ? 'PATH-TEST' : 'PATH-HARDCODED', context ? 'info' : test ? 'low' : 'high', context ? 0 : test ? 3 : 15,
-          doc || comment ? '文档或注释中包含固定路径。' : sandbox ? '沙箱白名单包含固定路径。' : convention ? '发现通用系统目录，未确认是本机绑定。' : test ? '测试文件包含固定路径。' : !use && !fixedProfile ? '发现路径字面量，未确认运行时使用。' : '运行配置或操作引用了固定本机路径或安装目录布局。',
+          doc || comment ? '文档或注释中包含固定路径。' : sandbox ? '沙箱白名单包含固定路径。' : convention ? '发现通用系统目录，未确认是本机绑定。' : test ? '测试文件包含固定路径。' : !use && !assetUse && !fixedProfile ? '发现路径字面量，未确认运行时使用。' : '运行配置或操作引用了固定本机路径或安装目录布局。',
           '优先使用仓库相对路径、运行环境提供的目录或可配置参数。', path, index + 1);
       }
       if (windowsScript.test(path) && /%~dp0/i.test(line)) report('paths', 'PATH-BATCH-RELATIVE', 'info', 0, '批处理脚本使用脚本目录作为相对锚点，并非硬编码个人路径。', '确认跨平台入口有等效的定位方式。', path, index + 1);

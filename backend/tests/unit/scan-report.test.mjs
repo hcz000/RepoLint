@@ -20,6 +20,27 @@ const read = async (file, { cap, consume }) => {
 const scan = async (files, limits) => buildReport(files, await collectScanInput(files, read, limits), options);
 const codes = result => [...result.findings, ...result.limitations].map(item => item.code);
 
+test('scans tracked CSS regardless of minification or generated directory and keeps original line numbers', async () => {
+  const files = [
+    { path: 'assets/main.css', content: '.hero { background: url("/assets/hero.svg"); }' },
+    { path: 'assets/theme.min.css', content: '.hero{background:url("/Users/fixture/hero.svg")}' },
+    { path: 'dist/bundle.CSS', content: `${' '.repeat(scanLimits.lineLength + 1)}\n.hero { background: url("C:/Projects/fixture/hero.svg"); }` },
+    { path: 'dist/bundle.min.js', content: 'export {};' },
+    { path: 'dist/link.css', mode: '120000', content: '../theme.css' },
+  ];
+  const report = await scan(files);
+  assert.deepEqual(report.coverage.skipped, [
+    { path: 'dist/bundle.min.js', reason: 'generated' }, { path: 'dist/link.css', reason: 'symlink' },
+    { path: 'dist/bundle.CSS', reason: 'long-line' },
+  ]);
+  assert.equal(report.coverage.complete, 2);
+  assert.equal(report.coverage.partial, 1);
+  assert.deepEqual(report.findings.filter(item => item.category === 'paths').map(item => [item.code, item.location.path, item.location.line, item.location.url]), [
+    ['PATH-HARDCODED', 'assets/theme.min.css', 1, sourceLink(repository, commit, 'assets/theme.min.css', 1)],
+    ['PATH-HARDCODED', 'dist/bundle.CSS', 2, sourceLink(repository, commit, 'dist/bundle.CSS', 2)],
+  ]);
+});
+
 const checks = {
   'readme-rst': { lacks: ['DOC-README', 'DOC-START'] },
   'readme-without-instructions': { has: ['DOC-INSTALL', 'DOC-START'] },
