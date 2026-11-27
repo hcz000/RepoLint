@@ -1,11 +1,16 @@
 <script setup>
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
 const url = ref('');
 const status = ref('');
 const busy = ref(false);
 const commit = ref(null);
 const files = ref([]);
+const pageSize = 100;
+const page = ref(0);
+const pageCount = computed(() => Math.ceil(files.value.length / pageSize));
+const visibleFiles = computed(() => files.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
+const skippedLimit = ref(pageSize);
 const report = ref(null);
 const severityLabels = { critical: '严重', high: '高', medium: '中', low: '低', info: '提示' };
 const skipLabels = { binary: '二进制', submodule: '子模块', symlink: '符号链接', generated: '生成或第三方产物', time: '超时', count: '文件数超限', budget: '总读取量超限', size: '单文件过大', encoding: '编码不支持', integrity: '内容与提交不一致', unavailable: '读取失败', 'long-line': '超长行（仅跳过这些行）' };
@@ -19,6 +24,8 @@ async function lookup() {
   busy.value = true;
   commit.value = null;
   files.value = [];
+  page.value = 0;
+  skippedLimit.value = pageSize;
   report.value = null;
   status.value = '正在静态扫描仓库…';
   try {
@@ -66,7 +73,8 @@ async function lookup() {
       <p>完整检查 {{ report.coverage.complete }} / {{ report.coverage.total }} 项，部分检查 {{ report.coverage.partial }} 项。</p>
       <details v-if='report.coverage.skipped.length'>
         <summary>查看未完整检查的文件（{{ report.coverage.skipped.length }}）</summary>
-        <ul><li v-for='(item, index) in report.coverage.skipped' :key='index'><code>{{ item.path }}</code>：{{ skipLabels[item.reason] ?? item.reason }}</li></ul>
+        <ul><li v-for='(item, index) in report.coverage.skipped.slice(0, skippedLimit)' :key='index'><code>{{ item.path }}</code>：{{ skipLabels[item.reason] ?? item.reason }}</li></ul>
+        <button v-if='skippedLimit < report.coverage.skipped.length' @click='skippedLimit += pageSize'>再显示 {{ pageSize }} 项</button>
       </details>
       <details v-for='category in report.categories' :key='category.id'>
         <summary>{{ category.label }}：{{ category.score }} / {{ category.weight }} <meter :value='category.score' :max='category.weight' :aria-label='category.label'></meter></summary>
@@ -108,8 +116,13 @@ async function lookup() {
       <details>
         <summary>文件清单（{{ files.length }} 项）</summary>
         <p>提交：<code id='commit'>{{ commit }}</code></p>
-        <ol id='files'>
-          <li v-for='(file, index) in files' :key='index'><code>{{ file.path }}</code><template v-if='file.submodule'>（子模块，未展开）</template></li>
+        <p v-if='pageCount > 1'>
+          <button :disabled='page === 0' @click='page--'>上一页</button>
+          第 {{ page + 1 }} / {{ pageCount }} 页
+          <button :disabled='page + 1 === pageCount' @click='page++'>下一页</button>
+        </p>
+        <ol id='files' :start='page * pageSize + 1'>
+          <li v-for='(file, index) in visibleFiles' :key='index'><code>{{ file.path }}</code><template v-if='file.submodule'>（子模块，未展开）</template></li>
         </ol>
       </details>
     </section>

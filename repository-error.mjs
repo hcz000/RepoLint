@@ -3,6 +3,9 @@ const failure = (status, code, error) => ({ status, body: { code, error } });
 export function repositoryError(error) {
   const { code, gitStage, stderr = '' } = error;
   const fatal = stderr.split(/\r?\n/).filter(line => /^(fatal|error): /i.test(line)).join('\n');
+  if (code === 'REPOSITORY_PACK_TOO_LARGE') return failure(422, code, 'Git 对象包超过 128 MiB，停止扫描。');
+  if (code === 'FILE_LIST_TOO_LARGE') return failure(422, code, '文件树超过扫描上限（4 MiB、12,000 项或单条 8 KiB），未返回不完整清单。');
+  if (code === 'SCAN_DEADLINE') return failure(504, 'READ_TIMEOUT', '超过扫描时间上限。');
 
   if (code === 'ENOENT' && error.path === 'git') {
     return failure(500, 'GIT_NOT_INSTALLED', '找不到 Git。请安装 Git，并确认它在 PATH 中。');
@@ -12,9 +15,9 @@ export function repositoryError(error) {
   }
   if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
     if (gitStage === 'ls-tree' && error.message.startsWith('stdout ')) {
-      return failure(422, 'FILE_LIST_TOO_LARGE', '文件清单超过 32 MiB 上限，未返回不完整的结果。');
+      return failure(422, 'FILE_LIST_TOO_LARGE', '文件清单超过 4 MiB 上限，未返回不完整的结果。');
     }
-    return failure(502, 'GIT_OUTPUT_TOO_LARGE', 'Git 的输出超过 32 MiB 上限，无法完成读取。');
+    return failure(502, 'GIT_OUTPUT_TOO_LARGE', 'Git 的输出超过 4 MiB 上限，无法完成读取。');
   }
   if (error.killed || /Operation too slow|(?:Connection|Operation) timed out|Timeout was reached/i.test(fatal)) {
     return failure(504, 'READ_TIMEOUT', '读取超时。可能是网络慢或仓库文件树过大，目前无法确定。');

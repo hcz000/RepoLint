@@ -38,18 +38,30 @@ test('serves both Vue pages and keeps server files private', async () => {
   assert.match(await debug.text(), /id=['"]app['"]/);
 });
 
-test('deduplicates the same scan and rejects a different concurrent scan clearly', async () => {
-  const { base } = await startServer();
+test('shares duplicate scans, queues different scans and bounds queue saturation', async () => {
+  const { base } = await startServer({ REPOLINT_TEST_CLONE_DELAY: '300' });
   const first = jsonRequest(base, 'https://github.com/example/fixture');
   const second = jsonRequest(base, 'https://github.com/example/fixture');
-  const different = jsonRequest(base, 'https://github.com/example/other');
-  const [firstResponse, secondResponse, differentResponse] = await Promise.all([first, second, different]);
+  const others = Array.from({ length: 5 }, (_, index) => jsonRequest(base, `https://github.com/example/other-${index}`));
+  const [firstResponse, secondResponse, ...different] = await Promise.all([first, second, ...others]);
   assert.equal(firstResponse.status, 200);
   assert.equal(secondResponse.status, 200);
-  assert.equal(differentResponse.status, 429);
+  assert.deepEqual(different.map(response => response.status).sort(), [200, 200, 200, 200, 429]);
+  const differentResponse = different.find(response => response.status === 429);
   assert.equal((await differentResponse.json()).code, 'SCAN_IN_PROGRESS');
   assert.equal(differentResponse.headers.get('retry-after'), '5');
   assert.deepEqual(await firstResponse.json(), await secondResponse.json());
+});
+
+test('rejects oversized Git packs and trees without returning incomplete snapshots', async () => {
+  for (const [setting, code] of [['REPOLINT_TEST_PACK_LIMIT', 'REPOSITORY_PACK_TOO_LARGE'], ['REPOLINT_TEST_TREE_LIMIT', 'FILE_LIST_TOO_LARGE']]) {
+    const { base } = await startServer({ [setting]: '1' });
+    const response = await jsonRequest(base, 'https://github.com/example/fixture');
+    assert.equal(response.status, 422);
+    const result = await response.json();
+    assert.equal(result.code, code);
+    assert.equal(result.files, undefined);
+  }
 });
 
 test('lists a default-commit tree through the HTTP API without running repository code', async () => {

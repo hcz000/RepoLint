@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -17,6 +17,13 @@ const port = Number(process.env.PORT ?? 3000);
 const gitCommand = process.env.REPOLINT_GIT_COMMAND ?? 'git';
 const gitPrefix = process.env.REPOLINT_GIT_PREFIX ? JSON.parse(process.env.REPOLINT_GIT_PREFIX) : [];
 const activeScans = new Map();
+const waitingScans = [];
+const maxQueued = 4;
+const maxSubscribers = 16;
+const treeBytes = 4 * 1024 * 1024;
+const treeEntries = 12_000;
+const packBytes = 128 * 1024 * 1024;
+const scanMilliseconds = 45_000;
 
 function repositoryUrl(input) {
   return normalizeRepositoryUrl(input)?.repository ?? null;
@@ -45,6 +52,7 @@ async function debugRepositories(response) {
 }
 
 async function listFiles(url, includeReport) {
+  const deadline = performance.now() + scanMilliseconds;
   const parent = resolve(tmpdir());
   const workspace = resolve(await mkdtemp(join(parent, 'repolint-')));
   if (dirname(workspace) !== parent || !workspace.startsWith(join(parent, 'repolint-'))) {
@@ -58,15 +66,56 @@ async function listFiles(url, includeReport) {
     GIT_TERMINAL_PROMPT: '0',
     LC_ALL: 'C',
   };
-  const git = (gitStage, args) => run(gitCommand, [...gitPrefix, ...[
-    '-c', 'credential.helper=', '-c', 'http.followRedirects=false',
-    '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=15',
-    '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-    ...args,
-  ]], { cwd: workspace, env, timeout: 60_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true }).catch(error => {
-    error.gitStage = gitStage;
-    throw error;
-  });
+  const git = async (gitStage, args) => {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw Object.assign(new Error(), { code: 'SCAN_DEADLINE' });
+    const command = run(gitCommand, [...gitPrefix, ...[
+      '-c', 'credential.helper=', '-c', 'http.followRedirects=false',
+      '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=15',
+      '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'fetch.unpackLimit=1',
+      ...args,
+    ]], { cwd: workspace, env, timeout: remaining, maxBuffer: treeBytes, windowsHide: true });
+    const packDirectory = join(repository, 'objects', 'pack');
+    let timer;
+    let oversized = false;
+    async function monitorPack() {
+      try {
+        let size = 0;
+        for (const entry of await readdir(packDirectory, { withFileTypes: true })) {
+          if (entry.isFile()) size += await stat(join(packDirectory, entry.name)).then(item => item.size, error => {
+            if (error.code !== 'ENOENT') throw error;
+            return 0;
+          });
+        }
+        if (size > packBytes) {
+          oversized = true;
+          command.child.kill();
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') command.child.kill();
+      }
+    }
+    let pending;
+    if (gitStage === 'clone') timer = setInterval(() => {
+      if (!pending) pending = monitorPack().finally(() => { pending = null; });
+    }, 100);
+    try {
+      const result = await command;
+      clearInterval(timer);
+      await pending;
+      if (gitStage === 'clone') await monitorPack();
+      if (oversized) throw Object.assign(new Error(), { code: 'REPOSITORY_PACK_TOO_LARGE' });
+      if (performance.now() >= deadline) throw Object.assign(new Error(), { code: 'SCAN_DEADLINE' });
+      return result;
+    } catch (error) {
+      if (oversized) throw Object.assign(new Error(), { code: 'REPOSITORY_PACK_TOO_LARGE' });
+      error.gitStage = gitStage;
+      throw error;
+    } finally {
+      clearInterval(timer);
+      await pending;
+    }
+  };
 
   let readFailed = false;
   try {
@@ -82,15 +131,21 @@ async function listFiles(url, includeReport) {
     const head = await git('rev-parse', ['-C', repository, 'rev-parse', '--verify', 'HEAD']);
     const commit = head.stdout.trim();
     const { stdout } = await git('ls-tree', ['-C', repository, 'ls-tree', '-rz', '--full-tree', commit]);
-    const entries = stdout.split('\0').filter(Boolean).map(entry => {
+    const entries = [];
+    for (let start = 0, end; start < stdout.length; start = end + 1) {
+      end = stdout.indexOf('\0', start);
+      if (end < 0 || end - start > 8_192 || entries.length >= treeEntries) {
+        throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
+      }
+      const entry = stdout.slice(start, end);
       const separator = entry.indexOf('\t');
       const [mode, , oid] = entry.slice(0, separator).split(' ');
-      return { path: entry.slice(separator + 1), submodule: mode === '160000', mode, oid };
-    });
+      entries.push({ path: entry.slice(separator + 1), submodule: mode === '160000', mode, oid });
+    }
     const files = entries.map(({ path, submodule }) => ({ path: safePath(path), submodule }));
     const result = { commit, files };
     if (includeReport) {
-      const input = await collectScanInput(entries, remoteReader(url, commit));
+      const input = await collectScanInput(entries, remoteReader(url, commit), undefined, deadline);
       result.report = buildReport(entries, input, { repository: url, commit });
     }
     return result;
@@ -109,11 +164,20 @@ function json(response, status, result) {
   response.end(JSON.stringify(result));
 }
 
-function scanBusy(response, url) {
+function scanBusy(response) {
   response.setHeader('Retry-After', '5');
   return json(response, 429, {
     code: 'SCAN_IN_PROGRESS',
-    error: url ? '正在读取另一个仓库，请等待当前扫描完成后再试。' : '正在读取仓库，请等待当前扫描完成后再试。',
+    error: '扫描队列或当前任务的等待名额已满，请稍后重试。',
+  });
+}
+
+function startNextScan() {
+  const job = waitingScans.shift();
+  if (!job) return;
+  listFiles(job.url, job.includeReport).then(job.resolve, job.reject).finally(() => {
+    activeScans.delete(job.key);
+    startNextScan();
   });
 }
 
@@ -179,15 +243,20 @@ const server = createServer(async (request, response) => {
     const url = repositoryUrl(input?.url);
     if (!url) return json(response, 400, { error: '请输入 GitHub、GitLab.com、Bitbucket 或 Gitee 的公开仓库 HTTPS 首页链接。' });
     const key = `${url}\u0000${input.report === true ? 'report' : 'files'}`;
-    const current = activeScans.get(key);
-    if (current) return json(response, 200, await current);
-    if (activeScans.size > 0) return scanBusy(response, url);
-    const scan = listFiles(url, input.report === true);
-    activeScans.set(key, scan);
+    let job = activeScans.get(key);
+    if (!job) {
+      if (waitingScans.length >= maxQueued) return scanBusy(response);
+      job = { key, url, includeReport: input.report === true, subscribers: 0, ...Promise.withResolvers() };
+      activeScans.set(key, job);
+      waitingScans.push(job);
+      if (activeScans.size === 1) startNextScan();
+    }
+    if (job.subscribers >= maxSubscribers) return scanBusy(response);
+    job.subscribers++;
     try {
-      return json(response, 200, await scan);
+      return json(response, 200, await job.promise);
     } finally {
-      activeScans.delete(key);
+      job.subscribers--;
     }
   } catch (error) {
     const { status, body } = repositoryError(error);

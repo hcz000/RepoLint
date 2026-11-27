@@ -63,9 +63,10 @@ export function remoteReader(repository, commit, fetchFile = fetch) {
   };
 }
 
-export async function collectScanInput(entries, read, limits = scanLimits) {
-  const signal = AbortSignal.timeout(limits.milliseconds);
-  const deadline = performance.now() + limits.milliseconds;
+export async function collectScanInput(entries, read, limits = scanLimits, scanDeadline = Infinity) {
+  const milliseconds = Math.max(0, Math.min(limits.milliseconds, Math.floor(scanDeadline - performance.now())));
+  const signal = AbortSignal.timeout(milliseconds);
+  const deadline = performance.now() + milliseconds;
   const documents = new Map();
   const skipped = [];
   let bytes = 0;
