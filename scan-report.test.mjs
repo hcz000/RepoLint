@@ -6,7 +6,7 @@ import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader, scanLimi
 import { buildReport, sourceLink } from './scan-report.mjs';
 import { repositoryError } from './repository-error.mjs';
 import { testFixtures } from './test-fixtures.mjs';
-import { displayReport } from './scan-response.ts';
+import { displayReport, isScanReport, isSetupContract } from './scan-response.ts';
 
 const commit = '0123456789abcdef0123456789abcdef01234567';
 const repository = 'https://github.com/example/fixture.git';
@@ -193,11 +193,46 @@ test('contract preview exposes rather than resolves competing Python startup can
   assert.ok(!JSON.stringify(result).includes(secret));
 });
 
+test('contract previews cite runtime and template names without exporting values', async () => {
+  const files = [
+    { path: 'README.md', content: 'cd apps/web && npm ci' },
+    { path: 'package.json', content: '{"workspaces":["apps/*"]}' },
+    { path: 'package-lock.json', content: '{}' },
+    { path: 'apps/web/package.json', content: '{\n  "engines": { "node": ">=22.12 || ^24" }\n}' },
+    { path: 'python/pyproject.toml', content: '[project]\nrequires-python = ">=3.10,<4"' },
+    { path: 'apps/web/.env.example', content: 'API_KEY=private_test_value_123\nPORT=3000' },
+  ];
+  const { contract } = await scan(files);
+  assert.equal(isSetupContract(contract), true);
+  assert.equal(isSetupContract({ ...contract, startPlans: [null] }), false);
+  assert.equal(isSetupContract({ ...contract, coverage: undefined }), false);
+  assert.equal(isSetupContract({ ...contract, repository: 'javascript:alert(1)' }), false);
+  assert.deepEqual(contract.installPlans.map(({ status, targets }) => [status, targets]), [['resolved', ['apps/web/package.json', 'package-lock.json']]]);
+  assert.deepEqual(contract.runtimeRequirements.map(({ name, version, evidence }) => [name, version, evidence.line]), [
+    ['node', '>=22.12 || ^24', 2], ['python', '>=3.10,<4', 2],
+  ]);
+  assert.deepEqual(contract.configurationRequirements.map(({ name, evidence }) => [name, evidence.line]), [['API_KEY', 1], ['PORT', 2]]);
+  assert.ok(contract.configurationRequirements.every(({ evidence }) => evidence.url.includes(`/blob/${commit}/`)));
+  assert.ok(!JSON.stringify(contract).includes('private_test_value_123'));
+  const withoutLock = (await scan(files.filter(file => file.path !== 'package-lock.json'))).contract;
+  assert.equal(withoutLock.coverage.install, 'unknown');
+  const pnpm = (await scan([...files.filter(file => file.path !== 'README.md' && file.path !== 'package-lock.json'),
+    { path: 'README.md', content: 'cd apps/web && pnpm install' },
+    { path: 'pnpm-workspace.yaml', content: 'packages:\n  - apps/*' },
+    { path: 'pnpm-lock.yaml', content: 'lockfileVersion: 9' },
+  ])).contract;
+  assert.deepEqual(pnpm.installPlans[0].targets, ['apps/web/package.json', 'pnpm-lock.yaml']);
+});
+
 test('frontend keeps findings but does not present scores from legacy responses without category coverage', async () => {
   const current = await scan(fixtures.get('readme-without-instructions').files);
   assert.notEqual(current.score, null);
   assert.deepEqual(displayReport(current), current);
   const legacy = { ...current, categories: current.categories.map(({ coverage, ...category }) => category) };
+  assert.equal(isScanReport(current), true);
+  assert.equal(isScanReport(legacy), true);
+  assert.equal(isScanReport({ ...current, coverage: undefined }), false);
+  assert.equal(isScanReport({ ...current, categories: [null] }), false);
   const displayed = displayReport(legacy);
   assert.equal(displayed.score, null);
   assert.ok(displayed.categories.every(category => category.score === null));

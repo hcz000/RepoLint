@@ -3,7 +3,7 @@ import { posix } from 'node:path';
 import { adapterForRepository } from './repository-adapters.mjs';
 import { priority } from './scan-input.mjs';
 
-const version = '2.4.0';
+const version = '2.5.0';
 const categories = [
   ['documentation', '接手资料完整度', 40], ['windows', 'Windows 兼容性', 15],
   ['paths', '硬编码路径', 15], ['secrets', '凭据风险', 30],
@@ -140,6 +140,9 @@ export function buildReport(entries, input, { repository = null, commit = null }
   const findings = [];
   const limitations = [];
   const plans = { install: new Map(), start: new Map() };
+  const lockByManifest = new Map();
+  const runtimeRequirements = [];
+  const configurationRequirements = [];
   const truncatedPlans = new Set();
   const sensitiveReadmeLines = new Map();
   const excluded = new Set(skipped.map(item => item.path));
@@ -207,6 +210,38 @@ export function buildReport(entries, input, { repository = null, commit = null }
   const readmeLines = documents.get(readme?.path);
   const instruction = line => line && !/^\s*(?:<!--|>|#{1,6}\s|(?:for example|e\.g\.|例如|示例)\s*[:：,])/i.test(line);
   const docsContain = pattern => readmeLines?.some(line => instruction(line) && pattern.test(line));
+  function requirement(list, path, index, fields) {
+    if (list.length >= 120 || !commit || index < 0) return;
+    const url = sourceLink(repository, commit, path, index + 1);
+    if (url) list.push({ ...fields, evidence: { path, line: index + 1, url } });
+  }
+
+  const versionRange = /^(?:[v~^<>=!*\s-]*\d[\d.xX*]*(?:[\s,|~^<>=!*+-]+v?\d[\d.xX*]*)*)$/;
+  const runtimeRange = value => typeof value === 'string' && value.length <= 80 && versionRange.test(value);
+  for (const [path, lines] of documents) {
+    if (excluded.has(path)) continue;
+    if (base(path) === 'package.json') {
+      const versions = readJson(lines)?.engines;
+      for (const name of ['node', 'npm', 'pnpm', 'yarn', 'bun']) {
+        const version = versions?.[name];
+        if (!runtimeRange(version)) continue;
+        const index = lines.findIndex(line => line.includes(`"${name}"`) && line.includes(JSON.stringify(version)));
+        requirement(runtimeRequirements, path, index, { name, version });
+      }
+    } else if (base(path) === 'pyproject.toml') {
+      let project = false;
+      for (const [index, line] of lines.entries()) {
+        if (/^\s*\[/.test(line)) project = /^\s*\[project\]\s*(?:#.*)?$/.test(line);
+        const version = project && /^\s*requires-python\s*=\s*["']([^"']+)["']\s*(?:#.*)?$/.exec(line)?.[1];
+        if (runtimeRange(version)) requirement(runtimeRequirements, path, index, { name: 'python', version });
+      }
+    } else if (/^\.env\.(?:example|sample|template|dist|defaults)$/i.test(base(path))) {
+      for (const [index, line] of lines.entries()) {
+        const name = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,79})\s*=/.exec(line)?.[1];
+        if (name && safePath(name) === name) requirement(configurationRequirements, path, index, { name });
+      }
+    }
+  }
   if (readmeLines && !readmeLines.includes(null)) {
     if (!docsContain(/(?:node(?:\.js)?|python|ruby|php|java|jdk|go|rust|dotnet|\.NET|docker)\s*[:：]?[ \t]*(?:>=?|v|version\s*|版本\s*)?\d|(?:需要|requires?|must have)\s*(?:Docker|Node(?:\.js)?|Python|Java|JDK|Ruby|PHP|Rust|\.NET)\b/i)) docs('DOC-ENV', 5, 'README 未说明具体运行环境或版本要求。', '列出运行时、版本和必要的系统依赖。');
     if (!docsContain(/\b(?:npm\s+(?:ci|install|i)|(?:pnpm|yarn|bun|poetry|composer)\s+install|uv\s+sync|(?:pip3?|python3?\s+-m\s+pip)\s+install\s+[^\s`]+|bundle\s+install|go\s+mod\s+download|dotnet\s+restore|cargo\s+fetch)\b|无需(?:安装)?依赖|\bno (?:external )?dependencies\b/i)) docs('DOC-INSTALL', 7, 'README 未找到明确的依赖安装步骤。', '补充可复制的依赖安装步骤，或明确说明无需依赖。');
@@ -228,9 +263,10 @@ export function buildReport(entries, input, { repository = null, commit = null }
     const versionedManager = node && readJson(lines)?.packageManager;
     const manager = typeof versionedManager === 'string' ? versionedManager.split('@')[0] : null;
     const lock = Object.hasOwn(nodeLocks, manager) ? nodeLocks[manager] : rule[1];
-    const hasLocalLock = pathsByDirectory.get(folder).some(name => lock.test(name));
-    if (hasLocalLock || !lines || lines.includes(null)) continue;
-    let shared = false;
+    const localLock = pathsByDirectory.get(folder).find(name => lock.test(name));
+    if (localLock) lockByManifest.set(path, `${folder}${localLock}`);
+    if (localLock || !lines || lines.includes(null)) continue;
+    let shared;
     for (let ancestor = directory(folder.slice(0, -1)); folder && !shared;) {
       const member = folder.slice(ancestor.length, -1);
       const parentPackage = readJson(documents.get(`${ancestor}package.json`));
@@ -244,13 +280,14 @@ export function buildReport(entries, input, { repository = null, commit = null }
         if (pattern) pnpmPatterns.push(pattern[1]);
       }
       const memberOfPackage = workspaceMember(workspaces?.packages ?? workspaces, member);
-      shared = node && (pathsByDirectory.get(ancestor) ?? []).some(name => lock.test(name) &&
+      shared = node && (pathsByDirectory.get(ancestor) ?? []).find(name => lock.test(name) &&
         (nodeLocks.pnpm.test(name) ? workspaceMember(pnpmPatterns, member) : memberOfPackage));
       if (!node && /^cargo\.toml$/i.test(base(path)) && (pathsByDirectory.get(ancestor) ?? []).some(name => lock.test(name))) {
         const cargo = documents.get(`${ancestor}Cargo.toml`);
         const workspace = cargo && !cargo.includes(null) ? /(?:^|\n)\[workspace\]\s*\n([^]*?)(?=\n\s*\[|$)/.exec(cargo.join('\n'))?.[1] : null;
         shared = workspaceMember(workspaceArray(workspace, 'members'), member, workspaceArray(workspace, 'exclude'));
       }
+      if (node && shared) lockByManifest.set(path, `${ancestor}${shared}`);
       if (!ancestor) break;
       ancestor = directory(ancestor.slice(0, -1));
     }
@@ -311,9 +348,15 @@ export function buildReport(entries, input, { repository = null, commit = null }
         const target = cwd === null ? null : relativePath(cwd, match[1] ?? 'package.json');
         const command = match[0].replace(/\s+/g, ' ');
         const requireLock = /^npm ci$/i.test(command);
-        const lock = requireLock && cwd !== null ? [`${cwd}package-lock.json`, `${cwd}npm-shrinkwrap.json`].find(path => filePaths.has(path)) : null;
-        const status = !target || excluded.has(target) ? 'unknown' : !filePaths.has(target) ? 'blocked' : requireLock && (!lock || excluded.has(lock)) ? 'unknown' : 'resolved';
-        contractPlan('install', cwd, command, [target, lock].filter(Boolean), status, index + 1);
+        const candidate = lockByManifest.get(target);
+        const manager = command.split(' ')[0].toLowerCase();
+        const lock = candidate && nodeLocks[manager]?.test(base(candidate)) ? candidate : null;
+        const status = !target || excluded.has(target) ? 'unknown' : !filePaths.has(target) ? 'blocked' :
+          !match[1] && !readJson(documents.get(target)) || requireLock && (!lock || excluded.has(lock)) ? 'unknown' : 'resolved';
+        const issue = status === 'blocked' ? report('documentation', 'DOC-INSTALL-TARGET', 'high', 0, 'README 安装命令引用的依赖清单不在本次提交中。', '修正工作目录或依赖清单的引用。', readme.path, index + 1) :
+          status === 'unknown' && requireLock && target && !excluded.has(target) && (!lock || excluded.has(lock)) ?
+            report('documentation', 'DOC-INSTALL-LOCK-UNKNOWN', 'info', 0, '未能确认 npm ci 可用的锁文件。', '检查本项目或所属工作区的 npm 锁文件是否可读。', readme.path, index + 1) : null;
+        contractPlan('install', cwd, command, [target, lock].filter(Boolean), status, index + 1, [issue]);
       }
       for (const [match, cwd] of commandsWithFolder(line, packageCommand, folder)) {
         const name = match.slice(1).find(Boolean);
@@ -532,7 +575,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
     candidates.length > 1 ? 'ambiguous' : candidates[0]?.status ?? 'unknown';
   const contract = {
     schemaVersion: '1-preview', repository: repository && safePath(repository) === repository ? repository.replace(/\.git$/i, '') : null, commit,
-    installPlans, startPlans,
+    installPlans, startPlans, runtimeRequirements, configurationRequirements,
     coverage: { install: selection('install', installPlans), start: selection('start', startPlans),
       readme: readmeCovered ? 'checked' : 'unknown', truncated: [...truncatedPlans] },
   };

@@ -160,8 +160,9 @@ test('reads local Git blobs in batch without network or raw credential output', 
   const response = await jsonRequest(base, 'https://github.com/example/fixture', true);
   assert.equal(response.status, 200);
   const body = await response.text();
-  assert.doesNotMatch(body, /FAKE|PRIVATE KEY|OPENAI_API_KEY|mysql:\/\//i);
+  assert.ok(!/FAKE|PRIVATE KEY|mysql:\/\//i.test(body), 'HTTP response must not expose credential material');
   const report = JSON.parse(body).report;
   assert.equal(report.coverage.complete, files.length);
+  assert.deepEqual(report.contract.configurationRequirements.map(item => [item.name, item.evidence.path, item.evidence.line]), [['OPENAI_API_KEY', '.env.example', 1]]);
   assert.match(report.findings.find(item => item.code === 'SEC-DOTENV').location.url, /0123456789abcdef0123456789abcdef01234567\/\.env#L1$/);
 });

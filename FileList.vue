@@ -1,6 +1,6 @@
 <script setup lang='ts'>
 import { computed, ref } from 'vue';
-import { displayReport, type RepositoryFile, type ScanReport, type ScanResponse } from './scan-response';
+import { displayReport, isScanReport, isSetupContract, type RepositoryFile, type ScanReport, type ScanResponse } from './scan-response';
 
 const url = ref('');
 const status = ref('');
@@ -13,6 +13,22 @@ const pageCount = computed(() => Math.ceil(files.value.length / pageSize));
 const visibleFiles = computed(() => files.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
 const skippedLimit = ref(pageSize);
 const report = ref<ScanReport | null>(null);
+const contract = computed(() => isSetupContract(report.value?.contract) ? report.value.contract : null);
+const contractStatuses = { resolved: '静态一致', blocked: '确认不一致', ambiguous: '存在多个候选', unknown: '无法确认' };
+const contractGroups = computed(() => contract.value ? [
+  { label: '安装路径', status: contract.value.coverage.install, plans: contract.value.installPlans },
+  { label: '启动路径', status: contract.value.coverage.start, plans: contract.value.startPlans },
+] : []);
+
+function exportContract() {
+  if (!contract.value) return;
+  const download = URL.createObjectURL(new Blob([JSON.stringify(contract.value, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = download;
+  link.download = 'repolint-contract.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(download), 1000);
+}
 const missingCategoryCoverage = computed(() => report.value?.categories.some(category => !category.coverage));
 const severityLabels = { critical: '严重', high: '高', medium: '中', low: '低', info: '提示' };
 const coverageLabels = { checked: '已检查', partial: '部分检查', insufficient: '证据不足' };
@@ -53,8 +69,9 @@ async function lookup() {
     }
     files.value = result.files;
     commit.value = result.commit;
-    report.value = result.report ? displayReport(result.report) : null;
-    status.value = files.value.length ? `共 ${files.value.length} 项。` : '仓库没有已提交的文件。';
+    report.value = isScanReport(result.report) ? displayReport(result.report) : null;
+    status.value = !report.value ? `文件清单可用（${files.value.length} 项），但检查报告缺失或格式无效。` :
+      files.value.length ? `共 ${files.value.length} 项。` : '仓库没有已提交的文件。';
   } catch {
     status.value = '无法连接本地服务，请检查服务是否正在运行。';
   } finally {
@@ -71,7 +88,7 @@ async function lookup() {
     </nav>
     <header class='pixel-panel pixel-hero'>
       <p class='pixel-kicker'>01 / REPOSITORY SCAN</p>
-      <h1>仓库接手检查</h1>
+      <h1>仓库安装与启动契约</h1>
       <p>静态扫描公开仓库的默认分支，只读取文件，不运行目标仓库代码。</p>
       <div class='pixel-tags' aria-label='支持的平台'>
         <span>GitHub</span><span>GitLab.com</span><span>Bitbucket</span><span>Gitee</span>
@@ -86,9 +103,43 @@ async function lookup() {
       </div>
     </form>
     <p id='status' class='pixel-status' role='status'>{{ status || '等待仓库链接。' }}</p>
-    <section v-if='report' class='pixel-panel score-panel' aria-labelledby='score-title'>
-      <p class='pixel-kicker'>03 / READINESS</p>
-      <h2 id='score-title'>接入就绪度</h2>
+    <section v-if='report' class='pixel-panel' aria-labelledby='contract-title'>
+      <p class='pixel-kicker'>03 / SETUP CONTRACT</p>
+      <h2 id='contract-title'>安装与启动契约</h2>
+      <p v-if='!contract'>当前响应没有可用的契约预览。文件清单和旧报告仍可查看。</p>
+      <template v-else>
+        <p v-if='contract.repository'><code>{{ contract.repository }}</code></p>
+        <p>扫描提交：<code>{{ contract.commit ?? '无提交' }}</code> · 规则 {{ report.version }} · 契约 {{ contract.schemaVersion }}</p>
+        <p>「静态一致」只表示已解析的引用一致，不代表命令已运行或项目能启动。</p>
+        <p v-if='contract.coverage.readme === "unknown"'>README 缺失或未完整读取，不能确认完整计划。</p>
+        <section v-for='group in contractGroups' :key='group.label' class='contract-group'>
+          <h3>{{ group.label }} · {{ contractStatuses[group.status] }}</h3>
+          <p v-if='!group.plans.length'>没有可解析的候选命令。</p>
+          <ol v-else>
+            <li v-for='item in group.plans' :key='item.id'>
+              <strong>{{ contractStatuses[item.status] }}</strong> · <code>{{ item.command ?? '命令未确认或已隐藏' }}</code>
+              <div>工作目录：<code>{{ item.cwd ?? '未知' }}</code><template v-if='item.platforms.includes("windows")'> · Windows</template></div>
+              <div v-if='item.targets.length'>引用目标：<code>{{ item.targets.join(' → ') }}</code></div>
+              <div v-for='(proof, index) in item.evidence' :key='index'>
+                证据：<a v-if='proof.url' :href='proof.url' target='_blank' rel='noopener noreferrer'><code>{{ proof.line === null ? '查看提交文件树' : `${proof.path}:${proof.line}` }}</code></a><span v-else>不可定位</span>
+              </div>
+              <div v-for='issue in item.issues' :key='issue'><a v-if='evidence(issue)' :href='`#risk-${issue}`'>查看判定原因</a></div>
+            </li>
+          </ol>
+        </section>
+        <h3>运行时与配置声明</h3>
+        <p v-if='!contract.runtimeRequirements?.length && !contract.configurationRequirements?.length'>未提取到声明，不代表没有要求。</p>
+        <p v-if='contract.configurationRequirements?.length'>配置名称来自示例文件，不代表全部必填；不显示配置值。</p>
+        <ul v-if='contract.runtimeRequirements?.length || contract.configurationRequirements?.length'>
+          <li v-for='(item, index) in [...(contract.runtimeRequirements ?? []), ...(contract.configurationRequirements ?? [])]' :key='index'>
+            <code>{{ item.name }}</code> {{ item.version }} · <a v-if='item.evidence.url' :href='item.evidence.url' target='_blank' rel='noopener noreferrer'>{{ item.evidence.path }}:{{ item.evidence.line }}</a>
+          </li>
+        </ul>
+        <button type='button' @click='exportContract'>导出契约 JSON</button>
+      </template>
+    </section>
+    <details v-if='report' class='pixel-panel score-panel'>
+      <summary>兼容评分与文件覆盖明细</summary>
       <p class='score-value' :class='{ pending: report.score === null }'>{{ report.score === null ? '覆盖不足，暂不评分' : report.score + ' / ' + report.maxScore }}</p>
       <p v-if='missingCategoryCoverage'>当前响应没有完整的分项覆盖数据。请重启更新后的本地服务，再重新扫描。</p>
       <p>规则版本 {{ report.version }}。{{ report.scoring }}</p>
@@ -118,10 +169,10 @@ async function lookup() {
         <p v-else>在已覆盖范围内未触发扣分规则。</p>
       </details>
       </div>
-    </section>
+    </details>
     <section v-if='report' class='pixel-panel risk-panel' aria-labelledby='risk-title'>
       <p class='pixel-kicker'>04 / FINDINGS</p>
-      <h2 id='risk-title'>主要风险</h2>
+      <h2 id='risk-title'>契约问题与其他风险</h2>
       <p v-if='!report.findings.length'>在已覆盖范围内没有可定位的发现。</p>
       <ol v-else>
         <li v-for='item in report.findings' :id='`risk-${item.id}`' :key='item.id'>
@@ -212,6 +263,7 @@ async function lookup() {
   .pixel-meter { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 3px; margin-top: .55rem; }
   .pixel-meter span { height: .55rem; border: 1px solid #55715b; background: linear-gradient(90deg, #396d42 var(--fill), var(--pixel-paper) var(--fill)); }
   .risk-panel li + li, #files li + li { border-top: 1px dashed #b7c3b1; }
+  .contract-group { border-top: 1px dashed #b7c3b1; }
   li:target { background: var(--pixel-accent); outline: 2px solid var(--pixel-ink); scroll-margin-top: 1rem; }
   .severity-critical, .severity-high { color: #a12823; }
   .severity-medium { color: #855500; }

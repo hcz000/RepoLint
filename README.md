@@ -2,7 +2,7 @@
 
 RepoLint 对公开 Git 仓库做只读静态检查，核对安装启动说明与仓库内的清单、脚本及入口。静态一致不代表命令已运行或项目可以启动；RepoLint 不执行目标仓库代码，也不试用发现的凭据。
 
-网页目前保留文件清单和兼容评分。`POST /api/files` 在请求 `report: true` 时附带 `report.contract`（`schemaVersion: "1-preview"`）：它提取 README 中的基础安装和启动候选，记录工作目录、目标和提交固定证据。`resolved` 只说明已解析的静态引用一致；`blocked` 表示明确矛盾；`unknown` 表示未读取或无法确认；多条候选不自动选定。预览不涵盖完整的生态、运行时和配置需求，不作为 CI 拦截或自动执行的依据。
+首页优先展示安装与启动契约，并可导出同一份契约 JSON。文件清单和兼容评分仍可查看。`POST /api/files` 在请求 `report: true` 时附带 `report.contract`（`schemaVersion: "1-preview"`）：它记录基础候选、工作目录、目标和提交固定证据，并提取 Node/Python 清单中的简单版本声明、示例环境文件中的配置名（不含值），以及 npm/pnpm 工作区锁文件关联。`resolved` 只说明已解析的静态引用一致；`blocked` 表示明确矛盾；`unknown` 表示未读取或无法确认；多条候选不自动选定。预览不涵盖完整生态、外部服务或配置必填性，不作为 CI 拦截或自动执行的依据。
 
 ## 扫描加固计划
 

@@ -15,6 +15,30 @@ interface Category {
   deductions: { code: string; rulePoints: number; points: number; reason: string; findingId: string }[];
 }
 interface Finding { id: string; severity: Severity; reason: string; fix: string }
+type ContractStatus = 'resolved' | 'blocked' | 'ambiguous' | 'unknown';
+interface ContractEvidence { path: string; line: number | null; url: string | null }
+interface ContractRequirement { name: string; version?: string; evidence: ContractEvidence }
+interface ContractPlan {
+  id: string;
+  cwd: string | null;
+  command: string | null;
+  status: ContractStatus;
+  targets: string[];
+  platforms: string[];
+  issues: string[];
+  evidence: ContractEvidence[];
+}
+
+export interface SetupContract {
+  schemaVersion: '1-preview';
+  repository: string | null;
+  commit: string | null;
+  installPlans: ContractPlan[];
+  startPlans: ContractPlan[];
+  runtimeRequirements?: ContractRequirement[];
+  configurationRequirements?: ContractRequirement[];
+  coverage: { install: ContractStatus; start: ContractStatus; readme: 'checked' | 'unknown' };
+}
 
 export interface ScanReport {
   version: string;
@@ -27,9 +51,46 @@ export interface ScanReport {
   findings: (Finding & { location: { path: string; line: number; url: string | null; context: boolean } })[];
   limitations: (Finding & { path: string | null; url: string | null })[];
   omittedFindings: { code: string; count: number }[];
+  contract?: SetupContract;
 }
 
 export interface ScanResponse extends ApiError { commit: string | null; files: RepositoryFile[]; report?: ScanReport }
+
+const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+const text = (value: unknown) => typeof value === 'string';
+const nullableText = (value: unknown) => value === null || text(value);
+const arrayOf = (value: unknown, check: (entry: unknown) => boolean) => Array.isArray(value) && value.every(check);
+const status = (value: unknown) => typeof value === 'string' && ['resolved', 'blocked', 'ambiguous', 'unknown'].includes(value);
+const httpsLink = (value: unknown) => value === null || typeof value === 'string' && /^https:\/\/(?:github\.com|gitlab\.com|bitbucket\.org|gitee\.com)\//.test(value);
+const proof = (value: unknown) => object(value) && text(value.path) && httpsLink(value.url) &&
+  (value.line === null || typeof value.line === 'number' && Number.isSafeInteger(value.line) && value.line > 0);
+const plan = (value: unknown) => object(value) && text(value.id) && nullableText(value.command) && nullableText(value.cwd) &&
+  status(value.status) && arrayOf(value.targets, text) && arrayOf(value.platforms, text) && arrayOf(value.issues, text) && arrayOf(value.evidence, proof);
+const requirement = (value: unknown) => object(value) && text(value.name) && (value.version === undefined || text(value.version)) && proof(value.evidence);
+const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const coverageCounts = (value: unknown) => object(value) && count(value.total) && count(value.complete) && count(value.partial);
+const finding = (value: Record<string, unknown>) => text(value.id) && text(value.reason) && text(value.fix) &&
+  typeof value.severity === 'string' && ['critical', 'high', 'medium', 'low', 'info'].includes(value.severity);
+
+export function isScanReport(value: unknown): value is ScanReport {
+  return object(value) && text(value.version) && text(value.scoring) && count(value.maxScore) && (value.score === null || count(value.score)) &&
+    object(value.coverage) && coverageCounts(value.coverage) && arrayOf(value.coverage.skipped, item => object(item) && text(item.path) && text(item.reason)) &&
+    arrayOf(value.categories, item => object(item) && text(item.id) && text(item.label) && count(item.weight) && item.weight !== 0 &&
+      (item.score === null || count(item.score)) && (item.coverage === undefined || object(item.coverage) && coverageCounts(item.coverage) &&
+        typeof item.coverage.state === 'string' && ['checked', 'partial', 'insufficient'].includes(item.coverage.state)) &&
+      arrayOf(item.deductions, deduction => object(deduction) && text(deduction.code) && text(deduction.reason) && text(deduction.findingId) && count(deduction.rulePoints) && count(deduction.points))) &&
+    arrayOf(value.findings, item => object(item) && finding(item) && object(item.location) && proof(item.location) && count(item.location.line) && typeof item.location.context === 'boolean') &&
+    arrayOf(value.limitations, item => object(item) && finding(item) && nullableText(item.path) && httpsLink(item.url)) &&
+    arrayOf(value.omittedFindings, item => object(item) && text(item.code) && count(item.count));
+}
+
+export function isSetupContract(value: unknown): value is SetupContract {
+  return object(value) && value.schemaVersion === '1-preview' && httpsLink(value.repository) && nullableText(value.commit) &&
+    object(value.coverage) && status(value.coverage.install) && status(value.coverage.start) &&
+    (value.coverage.readme === 'checked' || value.coverage.readme === 'unknown') && arrayOf(value.installPlans, plan) && arrayOf(value.startPlans, plan) &&
+    (value.runtimeRequirements === undefined || arrayOf(value.runtimeRequirements, requirement)) &&
+    (value.configurationRequirements === undefined || arrayOf(value.configurationRequirements, requirement));
+}
 
 export function displayReport(report: ScanReport): ScanReport {
   const categories = report.categories.map(category => category.coverage?.state === 'checked' ? category : { ...category, score: null });
