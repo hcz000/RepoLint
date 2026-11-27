@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { adapterForRepository } from './repository-adapters.mjs';
 
-export const scanLimits = { fileBytes: 1024 * 1024, totalBytes: 8 * 1024 * 1024, files: 120, milliseconds: 20_000, lineLength: 16_384 };
+export const scanLimits = { fileBytes: 1024 * 1024, totalBytes: 8 * 1024 * 1024, files: 120, milliseconds: 20_000, lineLength: 16_384, concurrency: 4 };
 const generated = /(?:^|\/)(?:node_modules|vendor|dist|generated|__generated__|coverage)(?:\/|$)|\.min\.(?:js|css)$/i;
 const binary = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|jar|wasm|exe|dll|woff2?|ttf|mp[34]|bin)$/i;
 const basename = path => path.split('/').at(-1);
@@ -83,24 +83,36 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
     const attemptLimit = limits.files - laterGroups * Math.floor(limits.files / populated.length);
     const byteLimit = limits.totalBytes - laterGroups * Math.floor(limits.totalBytes / populated.length);
     const groupDeadline = deadline - laterGroups * Math.floor(milliseconds / populated.length);
-    for (const entry of group) {
-      await inspect(entry, attemptLimit, byteLimit, groupDeadline);
+    for (let offset = 0; offset < group.length;) {
+      const time = Math.floor(groupDeadline - performance.now());
+      const remaining = byteLimit - bytes;
+      const reason = time <= 0 ? 'time' : attempts >= attemptLimit ? 'count' : remaining <= 0 ? 'budget' : null;
+      if (reason) {
+        for (const { path } of group.slice(offset)) skipped.push({ path, reason });
+        break;
+      }
+      const cap = Math.min(remaining, limits.fileBytes);
+      const size = Math.min(limits.concurrency ?? scanLimits.concurrency, attemptLimit - attempts, Math.max(1, Math.floor(remaining / cap)));
+      const batch = group.slice(offset, offset + size);
+      const signal = AbortSignal.timeout(time);
+      attempts += batch.length;
+      offset += batch.length;
+      const results = await Promise.all(batch.map(entry => inspect(entry, cap, signal)));
+      for (const [index, result] of results.entries()) {
+        const { path } = batch[index];
+        bytes += result.bytes;
+        if (result.reason) skipped.push({ path, reason: result.reason });
+        if (result.lines) documents.set(path, result.lines);
+      }
     }
   }
   return { documents, skipped, bytes, limits };
 
-  async function inspect(entry, attemptLimit, byteLimit, groupDeadline) {
-    const skip = reason => skipped.push({ path: entry.path, reason });
-    const time = Math.floor(groupDeadline - performance.now());
-    if (time <= 0) return skip('time');
-    if (attempts >= attemptLimit) return skip('count');
-    const remaining = byteLimit - bytes;
-    if (remaining <= 0) return skip('budget');
-    const cap = Math.min(remaining, limits.fileBytes);
-    const signal = AbortSignal.timeout(time);
-    attempts++;
+  async function inspect(entry, cap, signal) {
+    let bytes = 0;
+    const skip = reason => ({ bytes, reason });
     try {
-      const result = await read(entry, { cap, signal, consume: size => { bytes = Math.min(byteLimit, bytes + size); } });
+      const result = await read(entry, { cap, signal, consume: size => { bytes = Math.min(cap, bytes + size); } });
       if (result.reason) return skip(result.reason === 'size' && cap < limits.fileBytes ? 'budget' : result.reason);
       const data = result.bytes;
       if (data.includes(0)) return skip('binary');
@@ -114,10 +126,10 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
       if (/[\x01-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(content)) return skip('binary');
       const lines = content ? content.split(/\r\n|\n|\r/) : [];
       if (lines.at(-1) === '') lines.pop();
-      if (lines.some(line => line.length > limits.lineLength)) skip('long-line');
-      documents.set(entry.path, lines.map(line => line.length > limits.lineLength ? null : line));
+      const reason = lines.some(line => line.length > limits.lineLength) ? 'long-line' : null;
+      return { bytes, reason, lines: lines.map(line => line.length > limits.lineLength ? null : line) };
     } catch {
-      skip(signal.aborted ? 'time' : 'unavailable');
+      return skip(signal.aborted ? 'time' : 'unavailable');
     }
   }
 }

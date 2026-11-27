@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { collectScanInput, remoteReader, scanLimits } from './scan-input.mjs';
 import { buildReport, sourceLink } from './scan-report.mjs';
 import { repositoryError } from './repository-error.mjs';
@@ -217,6 +218,22 @@ test('manifest and dotenv crowds cannot spend the startup or source budgets', as
   assert.equal(result.categories.find(item => item.id === 'secrets').coverage.state, 'partial');
   const none = await scan(files, { ...scanLimits, files: 0 });
   assert.equal(none.categories.find(item => item.id === 'secrets').coverage.state, 'insufficient');
+});
+
+test('parallel reads keep batch order and reserve bytes before starting each file', async () => {
+  const files = Array.from({ length: 6 }, (_, index) => ({ path: `src/${index}.js`, content: '1234' }));
+  let pending = 0;
+  let peak = 0;
+  const input = await collectScanInput(files, async (entry, options) => {
+    peak = Math.max(peak, ++pending);
+    await setTimeout(entry === files[0] ? 25 : 5);
+    pending--;
+    return read(entry, options);
+  }, { ...scanLimits, fileBytes: 4, totalBytes: 18 });
+  assert.equal(peak, 4);
+  assert.equal(input.bytes, 18);
+  assert.deepEqual([...input.documents.keys()], files.slice(0, 4).map(file => file.path));
+  assert.deepEqual(input.skipped, files.slice(4).map(({ path }) => ({ path, reason: 'budget' })));
 });
 
 test('remote adapter reads by commit and verifies the exact Git blob without network', async () => {

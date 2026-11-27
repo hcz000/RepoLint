@@ -15,6 +15,11 @@ const report = ref(null);
 const severityLabels = { critical: '严重', high: '高', medium: '中', low: '低', info: '提示' };
 const coverageLabels = { checked: '已检查', partial: '部分检查', insufficient: '证据不足' };
 const skipLabels = { binary: '二进制', submodule: '子模块', symlink: '符号链接', generated: '生成或第三方产物', time: '超时', count: '文件数超限', budget: '总读取量超限', size: '单文件过大', encoding: '编码不支持', integrity: '内容与提交不一致', unavailable: '读取失败', 'long-line': '超长行（仅跳过这些行）' };
+const skippedSummary = computed(() => {
+  const counts = new Map();
+  for (const { reason } of report.value?.coverage.skipped ?? []) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  return [...counts].sort((left, right) => right[1] - left[1]).map(([reason, count]) => `${skipLabels[reason] ?? reason} ${count} 项`).join('；');
+});
 
 function evidence(id) {
   return report.value.findings.find(item => item.id === id) ?? report.value.limitations.find(item => item.id === id);
@@ -72,6 +77,7 @@ async function lookup() {
       <h2 id='score-title'>接入就绪度：{{ report.score === null ? '覆盖不足，暂不评分' : `${report.score} / ${report.maxScore}` }}</h2>
       <p>规则版本 {{ report.version }}。{{ report.scoring }}</p>
       <p>完整检查 {{ report.coverage.complete }} / {{ report.coverage.total }} 项，部分检查 {{ report.coverage.partial }} 项。</p>
+      <p v-if='skippedSummary'>未完整检查原因：{{ skippedSummary }}。</p>
       <details v-if='report.coverage.skipped.length'>
         <summary>查看未完整检查的文件（{{ report.coverage.skipped.length }}）</summary>
         <ul><li v-for='(item, index) in report.coverage.skipped.slice(0, skippedLimit)' :key='index'><code>{{ item.path }}</code>：{{ skipLabels[item.reason] ?? item.reason }}</li></ul>
