@@ -69,6 +69,12 @@ test('setup CLI compares committed trees, not worktree changes or README line nu
     const missing = await compare('a'.repeat(40), fixed);
     assert.equal(missing.exitCode, 3);
     assert.equal(missing.code, 'LOCAL_COMMIT_UNAVAILABLE');
+    await write('README.md', 'npm ci\nnpm start\nAlternate: npm run preview\n');
+    const alternateCommit = await commit('document unavailable alternate');
+    const alternate = await compare(fixed, alternateCommit);
+    assert.equal(alternate.exitCode, 0);
+    assert.equal(alternate.added.length, 0);
+    assert.equal(alternate.contract.startPlans.find(plan => plan.role === 'alternative').status, 'blocked');
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

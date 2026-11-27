@@ -22,6 +22,7 @@ interface ContractPlan {
   id: string;
   cwd: string | null;
   command: string | null;
+  role?: 'alternative';
   status: ContractStatus;
   targets: string[];
   platforms: string[];
@@ -65,6 +66,7 @@ const httpsLink = (value: unknown) => value === null || typeof value === 'string
 const proof = (value: unknown) => object(value) && text(value.path) && httpsLink(value.url) &&
   (value.line === null || typeof value.line === 'number' && Number.isSafeInteger(value.line) && value.line > 0);
 const plan = (value: unknown) => object(value) && text(value.id) && nullableText(value.command) && nullableText(value.cwd) &&
+  (value.role === undefined || value.role === 'alternative') &&
   status(value.status) && arrayOf(value.targets, text) && arrayOf(value.platforms, text) && arrayOf(value.issues, text) && arrayOf(value.evidence, proof);
 const requirement = (value: unknown) => object(value) && text(value.name) && (value.version === undefined || text(value.version)) && proof(value.evidence);
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;

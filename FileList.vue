@@ -118,6 +118,7 @@ async function lookup() {
           <ol v-else>
             <li v-for='item in group.plans' :key='item.id'>
               <strong>{{ contractStatuses[item.status] }}</strong> · <code>{{ item.command ?? '命令未确认或已隐藏' }}</code>
+              <span v-if='item.role === "alternative"'> · 文档标注为备选</span>
               <div>工作目录：<code>{{ item.cwd ?? '未知' }}</code><template v-if='item.platforms.includes("windows")'> · Windows</template></div>
               <div v-if='item.targets.length'>引用目标：<code>{{ item.targets.join(' → ') }}</code></div>
               <div v-for='(proof, index) in item.evidence' :key='index'>

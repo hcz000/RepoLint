@@ -193,6 +193,54 @@ test('contract preview exposes rather than resolves competing Python startup can
   assert.ok(!JSON.stringify(result).includes(secret));
 });
 
+test('linked setup documents provide commit-pinned contract evidence', async () => {
+  const files = [
+    { path: '.github/README.md', content: '[Quick start](../docs/setup.md#start)\n[Setup](https://elsewhere.invalid/setup.md)' },
+    { path: 'docs/setup.md', content: 'Node.js 22\nnpm ci\nnpm start' },
+    { path: 'package.json', content: '{"scripts":{"start":"node app.js"}}' },
+    { path: 'package-lock.json', content: '{}' }, { path: 'app.js', content: 'export {};' },
+  ];
+  const report = await scan(files);
+  assert.equal(report.contract.coverage.install, 'resolved');
+  assert.equal(report.contract.coverage.start, 'resolved');
+  assert.deepEqual(report.contract.startPlans[0].evidence, [{ path: 'docs/setup.md', line: 3, url: sourceLink(repository, commit, 'docs/setup.md', 3) }]);
+  assert.ok(!['DOC-ENV', 'DOC-INSTALL', 'DOC-START-GUIDE', 'DOC-SETUP-LINK-UNCHECKED'].some(code => codes(report).includes(code)));
+  const broken = await scan(files.filter(file => file.path !== 'app.js'));
+  assert.equal(broken.findings.find(item => item.code === 'DOC-NPM-SCRIPT').location.url, sourceLink(repository, commit, 'docs/setup.md', 3));
+  for (const replacement of [[], [{ path: 'docs/setup.md', bytes: Buffer.from([0]) }]]) {
+    const unread = await scan([...files.filter(file => file.path !== 'docs/setup.md'), ...replacement]);
+    assert.equal(unread.contract.coverage.start, 'unknown');
+    assert.equal(unread.categories.find(item => item.id === 'documentation').score, null);
+    const finding = unread.findings.find(item => item.code === 'DOC-SETUP-LINK-UNCHECKED');
+    assert.equal(finding.severity, 'info');
+    assert.equal(finding.location.url, sourceLink(repository, commit, '.github/README.md', 1));
+    assert.ok(!codes(unread).includes('DOC-START-GUIDE'));
+  }
+});
+
+test('package commands keep supported numeric flags and explicit alternatives', async () => {
+  const files = [
+    { path: 'package.json', content: '{"scripts":{"start":"node app.js","dev":"vite"},"devDependencies":{"vite":"^8.0.0"}}' },
+    { path: 'app.js', content: 'export {};' },
+  ];
+  const scanReadme = (content, manifest = files[0]) => scan([{ path: 'README.md', content }, manifest, files[1]]);
+  const { contract } = await scanReadme('npm start -- --port 8080\nAlternate: npm run dev');
+  assert.equal(isSetupContract(contract), true);
+  assert.equal(contract.coverage.start, 'resolved');
+  assert.deepEqual(contract.startPlans.map(({ command, role, status, targets }) => [command, role, status, targets]), [
+    ['npm start -- --port 8080', undefined, 'resolved', ['package.json', 'app.js']],
+    ['npm run dev', 'alternative', 'resolved', ['package.json']],
+  ]);
+  assert.equal((await scanReadme('npm start\nnpm run dev')).contract.coverage.start, 'ambiguous');
+  const undeclared = await scanReadme('npm run dev', { ...files[0], content: '{"scripts":{"dev":"vite"}}' });
+  assert.equal(undeclared.contract.startPlans[0].status, 'unknown');
+  for (const flags of ['-- --port 99999', '-- --port 8080 --extra value']) {
+    const guarded = await scanReadme('npm start ' + flags);
+    assert.equal(guarded.contract.startPlans[0].status, 'unknown');
+    assert.equal(guarded.contract.startPlans[0].command, null);
+  }
+});
+
 test('contract previews cite runtime and template names without exporting values', async () => {
   const files = [
     { path: 'README.md', content: 'cd apps/web && npm ci' },

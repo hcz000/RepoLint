@@ -35,6 +35,7 @@ function review(report) {
   const uncertain = new Set();
   for (const candidates of [contract.installPlans, contract.startPlans]) {
     for (const plan of candidates) {
+      if (plan.role === 'alternative') continue;
       if (plan.status === 'unknown' || plan.status === 'ambiguous') uncertain.add(plan.id);
       if (plan.status !== 'blocked') continue;
       const related = plan.issues.map(id => issues.get(id)).filter(Boolean);
