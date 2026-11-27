@@ -47,6 +47,8 @@ npm start
 
 仅接受最长 2,048 字符的 HTTPS 仓库 URL，API 请求体最多 4 KiB。Git 获取、文件读取和报告生成共用 60 秒时限（不含排队、序列化和清理；同步计算不能中途抢占）。每次处理一个扫描，最多排队四个不同任务；同仓库同模式共用任务，每个任务最多 16 个等候请求。文件树最多 8 MiB、20,000 项，单条路径最多 8 KiB，超限返回 `FILE_LIST_TOO_LARGE`。扫描 JSON 响应超过 16 MiB 返回 `RESPONSE_TOO_LARGE`，不截断。Git 对象包超过 128 MiB 会停止扫描；这是轮询监测阈值，不是操作系统磁盘或网络硬配额。网页会区分相关超限、限流、授权不明、网络故障和超时，不把超时断定为仓库太大。
 
+带 BOM 的 UTF-16LE/BE PowerShell 脚本会按原始字节应用单行上限，并保留源码行号。发现 Git LFS 指针时只记录未覆盖原因，不下载实际内容。README 中同一行的 `cd apps/web && npm run dev`，或围栏代码块中先单独执行 `cd` 再启动的写法，会按子目录核对清单和入口；动态目录不会被当成缺少脚本。
+
 ## 本地调试
 
 在项目根目录创建 `debug-repositories.json`，把示例中的名称和链接换成自己的公开测试仓库：
@@ -61,7 +63,7 @@ npm start
 
 ## 离线测试数据
 
-`test-fixtures.mjs` 将 `TEST_REPOS.md` 中的案例整理为合成 fixture。测试可用 `import { testFixtures } from './test-fixtures.mjs'` 导入；每条包含 `id`、分类、参考仓库、合成文件和预期结果。参考仓库只是出处，不会被自动克隆。文件默认提供文本 `content`；GBK 样本提供 `bytes`，子模块只提供入口，体积和重定向等边界条件放在 `repository` 中。
+`test-fixtures.mjs` 将 `TEST_REPOS.md` 中的案例整理为合成 fixture。测试可用 `import { testFixtures } from './test-fixtures.mjs'` 导入；每条包含 `id`、分类、参考仓库、合成文件和预期结果。参考仓库只是出处，不会被自动克隆。文件默认提供文本 `content`；编码边界测试可直接提供 `bytes`，子模块只提供入口，体积和重定向等边界条件放在 `repository` 中。
 
 运行 `npm test` 离线验收规则、证据链接、脱敏和读取预算。凭据、证书和连接串全部是不可用的合成值；重定向案例不改变当前拒绝重定向的行为。
 

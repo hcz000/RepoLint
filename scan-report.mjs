@@ -1,7 +1,8 @@
+import { posix } from 'node:path';
 import { adapterForRepository } from './repository-adapters.mjs';
 import { priority } from './scan-input.mjs';
 
-const version = '2.1.0';
+const version = '2.2.0';
 const categories = [
   ['documentation', '接手资料完整度', 40], ['windows', 'Windows 兼容性', 15],
   ['paths', '硬编码路径', 15], ['secrets', '凭据风险', 30],
@@ -22,6 +23,33 @@ const pathLiteral = /(?:[A-Za-z]:[\\/]+[^\s'"`<>|;,]+|\/(?:Users|home|private\/v
 const base = path => path.split('/').at(-1);
 const directory = path => path.slice(0, path.lastIndexOf('/') + 1);
 const normalize = path => path.replaceAll('\\', '/').replace(/^\.\//, '');
+function relativePath(folder, path) {
+  const value = normalize(path);
+  if (/^(?:\/|[A-Za-z]:)/.test(value)) return null;
+  const resolved = posix.normalize(`${folder}${value}`).replace(/\/$/, '');
+  return resolved === '..' || resolved.startsWith('../') ? null : resolved === '.' ? '' : resolved;
+}
+
+function changeDirectory(folder, command) {
+  const argument = command.trim().match(/^cd\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"`]+))\s*$/i)?.slice(1).find(Boolean);
+  if (folder === null || !argument || !/^[\p{L}\p{N}_./\\ -]+$/u.test(argument) || argument === '-') return null;
+  const path = relativePath(folder, argument);
+  return path ? `${path}/` : path;
+}
+
+function* commandsWithFolder(line, pattern, folder) {
+  let start = 0;
+  let separator = line.indexOf('&&');
+  for (const match of line.matchAll(pattern)) {
+    while (separator !== -1 && separator < match.index) {
+      const candidate = line.slice(start, separator).trim().replace(/^.*`(?=cd\s)/i, '');
+      if (/^cd(?:\s|$)/i.test(candidate)) folder = changeDirectory(folder, candidate);
+      start = separator + 2;
+      separator = line.indexOf('&&', start);
+    }
+    yield [match, folder];
+  }
+}
 const readJson = lines => {
   if (!lines || lines.includes(null)) return null;
   try { return JSON.parse(lines.join('\n')); } catch { return null; }
@@ -76,7 +104,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
   const filePaths = new Set(entries.filter(entry => !entry.submodule && entry.mode !== '120000').map(entry => entry.path));
   const readme = rootEntries.find(entry => readmeName.test(entry.path)) ?? entries.find(entry => /^\.(?:github|gitlab)\/readme(?:\.[^/]+)?$/i.test(entry.path));
   const context = [readme?.path, ...manifests.map(entry => entry.path), ...rootEntries.map(entry => entry.path)].find(path => path && readable(path)) ?? [...documents.keys()].find(readable);
-  const incompleteStartup = skipped.some(item => item.path === readme?.path || item.path === 'package.json' || /^(?:makefile|(?:start|run|serve)\.(?:sh|bat|cmd|ps1|vbs))$/i.test(item.path));
+  let incompleteStartup = skipped.some(item => item.path === readme?.path || item.path === 'package.json' || /^(?:makefile|(?:start|run|serve)\.(?:sh|bat|cmd|ps1|vbs))$/i.test(item.path));
 
   function report(category, code, severity, points, reason, fix, path, line, isContext = false) {
     const id = `${code}-${(counts.get(code) ?? 0) + 1}`;
@@ -171,22 +199,54 @@ export function buildReport(entries, input, { repository = null, commit = null }
   const startNames = ['start', 'dev', 'serve'];
   const packageCommand = /\b(?:npm\s+(?:run\s+([\w:-]+)|(start)\b)|(?:pnpm|yarn|bun)\s+(?:run\s+([\w:-]+)|(start|dev|serve)\b))/gi;
   const isStartup = name => !/^(?:build|test|lint|install|format|check)(?::|$)/i.test(name);
-  const scriptBody = name => Object.hasOwn(scripts ?? {}, name) && typeof scripts[name] === 'string' && scripts[name].trim();
-  const missingTargets = line => [...line.matchAll(localCommand)].some(match => !filePaths.has(normalize(match[1])));
+  const scriptBody = (name, packageScripts = scripts) => Object.hasOwn(packageScripts ?? {}, name) && typeof packageScripts[name] === 'string' && packageScripts[name].trim();
+  const missingTargets = (line, folder = '') => [...line.matchAll(localCommand)].some(match => !filePaths.has(relativePath(folder, match[1])));
   let documentedStartup = false;
+  let unknownStartupFolder = false;
   if (readmeLines) {
+    let fence = null;
+    let folder = '';
+    const packageScripts = new Map([['package.json', scripts]]);
+    function unknownFolder(index) {
+      unknownStartupFolder = true;
+      incompleteStartup = true;
+      report('documentation', 'DOC-START-DIRECTORY', 'info', 0, '无法静态解析 README 启动命令的工作目录。', '在 README 中给出明确的仓库相对目录。', readme.path, index + 1);
+    }
     readmeLines.forEach((line, index) => {
+      const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line ?? '');
+      if (marker && (!fence || (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()))) {
+        fence = fence ? null : marker[1];
+        folder = '';
+        return;
+      }
+      if (fence && line === null) folder = null;
       if (!instruction(line)) return;
-      for (const match of line.matchAll(packageCommand)) {
+      if (fence && /^\s*cd(?:\s|$)/i.test(line) && !line.includes('&&')) {
+        folder = changeDirectory(folder, line);
+        return;
+      }
+      for (const [match, cwd] of commandsWithFolder(line, packageCommand, folder)) {
         const name = match.slice(1).find(Boolean);
-        const body = scriptBody(name);
-        if (body && !missingTargets(body)) { documentedStartup ||= isStartup(name); continue; }
-        if (incompleteStartup && !scripts) continue;
+        if (cwd === null) {
+          if (isStartup(name)) unknownFolder(index);
+          continue;
+        }
+        const manifest = `${cwd}package.json`;
+        const manifestLines = documents.get(manifest);
+        if (filePaths.has(manifest) && (!manifestLines || manifestLines.includes(null))) {
+          incompleteStartup ||= isStartup(name);
+          continue;
+        }
+        if (!packageScripts.has(manifest)) packageScripts.set(manifest, readJson(manifestLines)?.scripts ?? null);
+        const body = scriptBody(name, packageScripts.get(manifest));
+        if (body && !missingTargets(body, cwd)) { documentedStartup ||= isStartup(name); continue; }
         report('documentation', 'DOC-NPM-SCRIPT', 'high', 8, 'README 引用的包脚本未定义，或其可定位入口不在仓库内。', '修正文档命令，或补充对应脚本与入口。', readme.path, index + 1);
       }
-      const targets = [...line.matchAll(localCommand)];
-      if (targets.length && missingTargets(line)) report('documentation', 'DOC-ENTRY-TARGET', 'high', 8, 'README 启动命令引用了未提交的本地入口。', '修正文件路径，或补充对应入口文件。', readme.path, index + 1);
-      if (targets.length && !missingTargets(line)) documentedStartup = true;
+      const targets = [...commandsWithFolder(line, localCommand, folder)].map(([match, cwd]) =>
+        cwd === null ? null : filePaths.has(relativePath(cwd, match[1])));
+      if (targets.includes(null)) unknownFolder(index);
+      if (targets.includes(false)) report('documentation', 'DOC-ENTRY-TARGET', 'high', 8, 'README 启动命令引用了未提交的本地入口。', '修正文件路径，或补充对应入口文件。', readme.path, index + 1);
+      if (targets.length && targets.every(Boolean)) documentedStartup = true;
       const launch = launchCommand.exec(line);
       if (launch) {
         const target = launch[1];
@@ -204,7 +264,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
   }
   const hasStartup = documentedStartup || rootStartup || startNames.some(name => scriptBody(name) && !missingTargets(scriptBody(name)));
   if (!hasStartup && !incompleteStartup) docs('DOC-START', 12, '未验证到明确的启动入口。', '在 README 中写明启动命令和入口；不要求独立脚本。');
-  else if (hasStartup && readmeLines && !readmeLines.includes(null) && !documentedStartup) docs('DOC-START-GUIDE', 6, '发现静态启动入口，但 README 没有给出可确认的启动命令。', '在 README 中记录对应启动命令。');
+  else if (hasStartup && !incompleteStartup && readmeLines && !documentedStartup) docs('DOC-START-GUIDE', 6, '发现静态启动入口，但 README 没有给出可确认的启动命令。', '在 README 中记录对应启动命令。');
   const attributes = documents.get('.gitattributes');
   const eolLine = attributes?.findIndex(line => /\beol=(?:crlf|lf)\b/i.test(line ?? '')) ?? -1;
   if (eolLine >= 0) report('documentation', 'DOC-EOL', 'info', 0, '仓库显式配置了 Git 行尾规则。', '确保启动脚本按目标平台使用预期的行尾。', '.gitattributes', eolLine + 1);
@@ -321,7 +381,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
         : true);
     const complete = relevant.filter(({ path }) => documents.has(path) && !excluded.has(path)).length;
     const partial = relevant.filter(({ path }) => documents.has(path) && excluded.has(path)).length;
-    const state = !commit ? 'insufficient' : complete === relevant.length ? 'checked' : complete || partial ? 'partial' : 'insufficient';
+    const state = !commit ? 'insufficient' : complete === relevant.length && !(category.id === 'documentation' && unknownStartupFolder) ? 'checked' : complete || partial ? 'partial' : 'insufficient';
     category.coverage = { state, complete, partial, total: relevant.length };
     if (state !== 'checked') category.score = null;
   }

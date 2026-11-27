@@ -102,6 +102,57 @@ test('complete project, score weights and stable deductions', async () => {
   assert.ok(report.categories.flatMap(category => category.deductions).every(deduction => [...report.findings, ...report.limitations].some(item => item.id === deduction.findingId)));
 });
 
+test('LFS pointers do not count as scanned payloads', async () => {
+  const pointer = ['version https:' + '//git-lfs.github.com/spec/v1', `oid sha256:${'a'.repeat(64)}`, 'size 4096', ''].join('\n');
+  const result = await scan([{ path: 'config.yaml', content: pointer }, { path: '.env', content: pointer }]);
+  assert.deepEqual(result.coverage.skipped, [{ path: '.env', reason: 'lfs-pointer' }, { path: 'config.yaml', reason: 'lfs-pointer' }]);
+  assert.equal(result.coverage.complete, 0);
+  assert.equal(result.score, null);
+  const lookalike = await scan([{ path: 'config.yaml', content: pointer.replace('size 4096', 'size unknown') }]);
+  assert.equal(lookalike.coverage.complete, 1);
+});
+
+test('UTF-16 PowerShell preserves evidence lines and applies the byte limit in both byte orders', async () => {
+  const path = 'start.ps1';
+  const line = '$root = "C:\\Users\\fixture\\app"';
+  const limit = 128;
+  const bytes = Buffer.from(`\uFEFF# comment\r\n${'x'.repeat(limit / 2)}\r${'y'.repeat(limit / 2 + 1)}\n${line}\n`, 'utf16le');
+  for (const encoded of [bytes, Buffer.from(bytes).swap16()]) {
+    const input = await collectScanInput([{ path, bytes: encoded }], read, { ...scanLimits, lineLength: limit });
+    assert.deepEqual(input.documents.get(path), ['# comment', 'x'.repeat(limit / 2), null, line]);
+    assert.deepEqual(input.skipped, [{ path, reason: 'long-line' }]);
+    const report = buildReport([{ path }], input, options);
+    const finding = report.findings.find(item => item.code === 'PATH-HARDCODED');
+    assert.equal(finding.location.line, 4);
+    assert.match(finding.location.url, new RegExp(`/blob/${commit}/start\\.ps1#L4$`));
+  }
+});
+
+test('README launch commands resolve package scripts and entry files in their working directory', async () => {
+  const child = 'apps/web';
+  const files = [
+    { path: 'package.json', content: '{"scripts":{"start":"node root.js"}}' },
+    { path: 'root.js', content: 'export {};' },
+    { path: `${child}/package.json`, content: '{"scripts":{"dev":"node dev.js"}}' },
+    { path: `${child}/dev.js`, content: 'export {};' },
+    { path: 'package-lock.json', content: '{}' },
+    { path: `${child}/package-lock.json`, content: '{}' },
+  ];
+  const readme = content => ({ path: 'README.md', content: `Node.js 22\nInstall via npm ci\n${content}` });
+  const good = await scan([...files, readme('Run `cd apps/web && npm run dev`\n```sh\ncd "apps/web"\nnpm run dev\nnode dev.js\n```\nRun `npm start`')]);
+  assert.equal(good.score, 100);
+  const missing = await scan([...files.filter(item => !item.path.endsWith('/dev.js')), { path: 'dev.js', content: 'export {};' }, readme('cd apps/web && npm run dev')]);
+  assert.equal(missing.findings.find(item => item.code === 'DOC-NPM-SCRIPT').location.line, 3);
+  const unknown = await scan([...files, readme('cd "$APP_DIR" && npm run dev')]);
+  assert.ok(codes(unknown).includes('DOC-START-DIRECTORY'));
+  assert.ok(!codes(unknown).includes('DOC-NPM-SCRIPT'));
+  assert.equal(unknown.categories.find(category => category.id === 'documentation').score, null);
+  const unread = await scan([...files.filter(item => item.path !== `${child}/package.json`),
+    { path: `${child}/package.json`, bytes: Buffer.from([0]) }, readme('cd apps/web && npm run dev')]);
+  assert.ok(!codes(unread).includes('DOC-NPM-SCRIPT'));
+  assert.equal(unread.score, null);
+});
+
 test('frontend keeps findings but does not present scores from legacy responses without category coverage', async () => {
   const current = await scan(fixtures.get('readme-without-instructions').files);
   assert.notEqual(current.score, null);

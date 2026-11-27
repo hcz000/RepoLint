@@ -6,6 +6,7 @@ export const gitScanLimits = { ...scanLimits, totalBytes: 32 * 1024 * 1024, file
 const generated = /(?:^|\/)(?:node_modules|vendor|dist|generated|__generated__|coverage)(?:\/|$)|\.min\.(?:js|css)$/i;
 const binary = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|jar|wasm|exe|dll|woff2?|ttf|mp[34]|bin)$/i;
 const basename = path => path.split('/').at(-1);
+const lfsPointer = /^version https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\r?\n(?:ext-\d+-[\w.-]+ sha256:[a-f0-9]{64}\r?\n)*oid sha256:[a-f0-9]{64}\r?\nsize \d+\r?\n?$/;
 
 export function priority(path) {
   if (/^(?:readme(?:\.[^.]+)?|package\.json|pyproject\.toml|requirements[^/]*\.txt|setup\.(?:py|cfg)|pipfile|cargo\.toml|go\.mod|pom\.xml|gemfile|composer\.json|build\.gradle(?:\.kts)?|[^/]+\.csproj|pnpm-workspace\.yaml)$/i.test(basename(path))) return 0;
@@ -192,28 +193,35 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
       const result = await reader(entry, { cap, signal, consume: size => { bytes = Math.min(cap, bytes + size); } });
       if (result.reason) return skip(result.reason === 'size' && cap < limits.fileBytes ? 'budget' : result.reason);
       const data = result.bytes;
-      if (data.includes(0)) return skip('binary');
+      const utf16 = /\.ps1$/i.test(entry.path) && (data[0] === 0xfe && data[1] === 0xff ? 'utf-16be' :
+        data[0] === 0xff && data[1] === 0xfe && !(data[2] === 0 && data[3] === 0) ? 'utf-16le' : null);
+      if (!utf16 && data.includes(0)) return skip('binary');
       let content;
-      try { content = new TextDecoder('utf-8', { fatal: true }).decode(data); }
+      try { content = new TextDecoder(utf16 || 'utf-8', { fatal: true }).decode(data); }
       catch {
         if (!/\.(?:bat|cmd)$/i.test(entry.path)) return skip('encoding');
         try { content = new TextDecoder('gbk', { fatal: true }).decode(data); }
         catch { return skip('encoding'); }
       }
-      if (/[\x01-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(content)) return skip('binary');
+      if (/[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(content)) return skip('binary');
+      if (!utf16 && data.length < 1024 && lfsPointer.test(content)) return skip('lfs-pointer');
       const lines = content ? content.split(/\r\n|\n|\r/) : [];
       if (lines.at(-1) === '') lines.pop();
       let reason = null;
-      let start = data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf ? 3 : 0;
+      const width = utf16 ? 2 : 1;
+      const codeUnit = offset => utf16 === 'utf-16le' ? data[offset] + 256 * data[offset + 1] :
+        utf16 === 'utf-16be' ? 256 * data[offset] + data[offset + 1] : data[offset];
+      let start = utf16 ? 2 : data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf ? 3 : 0;
       let lineIndex = 0;
-      for (let offset = start; offset <= data.length; offset++) {
-        if (offset < data.length && data[offset] !== 10 && data[offset] !== 13) continue;
+      for (let offset = start; offset <= data.length; offset += width) {
+        const unit = codeUnit(offset);
+        if (offset < data.length && unit !== 10 && unit !== 13) continue;
         if (offset - start > limits.lineLength) {
           lines[lineIndex] = null;
           reason = 'long-line';
         }
-        if (data[offset] === 13 && data[offset + 1] === 10) offset++;
-        start = offset + 1;
+        if (unit === 13 && codeUnit(offset + width) === 10) offset += width;
+        start = offset + width;
         lineIndex++;
       }
       return { bytes, reason, lines };
