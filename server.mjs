@@ -138,6 +138,7 @@ async function listFiles(url, includeReport) {
         throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
       }
       const entry = stdout.slice(start, end);
+      if (Buffer.byteLength(entry) > 8_192) throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
       const separator = entry.indexOf('\t');
       const [mode, , oid] = entry.slice(0, separator).split(' ');
       entries.push({ path: entry.slice(separator + 1), submodule: mode === '160000', mode, oid });

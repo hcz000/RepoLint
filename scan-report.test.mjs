@@ -143,6 +143,49 @@ test('credential detection does not trust the data, rule or test directory name'
   assert.ok(!JSON.stringify(result).includes(value));
 });
 
+test('unrelated POSIX entrypoints do not cover a required Windows startup', async () => {
+  const { files } = fixtures.get('cmd-only-entry');
+  const unrelated = [...files, { path: 'start.sh', content: '#!/bin/sh' }, { path: 'Makefile', content: 'lint:\n\t@echo fixture' }, { path: 'package.json', content: '{"scripts":{"dev":"vite"}}' }];
+  assert.ok(codes(await scan(unrelated)).includes('WIN-02'));
+  const { path } = files[1];
+  const matching = [...unrelated, { path: path.replace(/\.cmd$/, '.sh'), content: '#!/bin/sh\necho fixture' }];
+  assert.ok(!codes(await scan(matching)).includes('WIN-02'));
+  const install = [{ path: 'package.json', content: '{"scripts":{"install":"./setup.cmd","dev":"vite"}}' }, { path: 'setup.cmd', content: '@echo off' }, { path: 'setup.sh', content: '#!/bin/sh' }];
+  assert.ok(codes(await scan(install)).includes('WIN-02'));
+  assert.ok(!codes(await scan([{ path: 'README.md', content: 'Run `pwsh ./start.ps1`' }, { path: 'start.ps1', content: 'Write-Output fixture' }])).includes('WIN-02'));
+  assert.ok(codes(await scan([{ path: 'README.md', content: 'Run `pwsh ./start.ps1`' }, { path: 'start.ps1', content: 'reg.exe query HKLM:' }])).includes('WIN-02'));
+});
+
+test('README headings and nonexistent local startup targets are not operational instructions', async () => {
+  const files = [{ path: 'README.md', content: '# Prerequisites\n# Installation\n# Startup\nRun `node missing.js`.' }];
+  const findings = (await scan(files)).findings;
+  assert.ok(['DOC-ENV', 'DOC-INSTALL', 'DOC-START', 'DOC-ENTRY-TARGET'].every(code => findings.some(item => item.code === code)));
+  assert.equal(findings.find(item => item.code === 'DOC-ENTRY-TARGET').location.line, 4);
+  const noDependencies = codes(await scan([{ path: 'README.md', content: 'Python 3\nNo external dependencies\nRun `python main.py`' }, { path: 'main.py', content: 'print("fixture")' }]));
+  assert.ok(['DOC-DEPENDENCIES', 'DOC-LOCK', 'DOC-START'].every(code => !noDependencies.includes(code)));
+});
+
+test('locks match ecosystem, directory and declared workspace membership', async () => {
+  const mixed = [{ path: 'pyproject.toml', content: '[project]\nname = "fixture"' }, { path: 'package-lock.json', content: '{}' }];
+  assert.equal((await scan(mixed)).findings.find(item => item.code === 'DOC-LOCK').location.path, 'pyproject.toml');
+  const workspace = [{ path: 'package.json', content: '{"workspaces":["apps/*"]}' }, { path: 'package-lock.json', content: '{}' }, { path: 'apps/web/package.json', content: '{"packageManager":"npm@10"}' }];
+  assert.ok(!codes(await scan(workspace)).includes('DOC-LOCK'));
+  const outside = await scan([...workspace, { path: 'tools/web/package.json', content: '{}' }]);
+  assert.deepEqual(outside.findings.filter(item => item.code === 'DOC-LOCK').map(item => item.location.path), ['tools/web/package.json']);
+  const mismatch = await scan([...workspace.slice(0, 2), { path: 'apps/web/package.json', content: '{"packageManager":"pnpm@10"}' }]);
+  assert.ok(codes(mismatch).includes('DOC-LOCK'));
+});
+
+test('only path evidence in runtime references incurs the high-risk deduction', async () => {
+  const files = [
+    { path: 'README.md', content: 'Example: /Users/fixture/app' },
+    { path: 'src/config.js', content: '// old root: /Users/fixture/app\nconst chmodPath = "/usr/bin/chmod";\nconst message = "Try /Users/fixture/app";\nconst root = "/Users/fixture/app";' },
+  ];
+  const result = await scan(files);
+  assert.deepEqual(result.findings.filter(item => item.code === 'PATH-HARDCODED').map(item => item.location.line), [4]);
+  assert.equal(result.findings.filter(item => item.code === 'PATH-CONTEXT').length, 4);
+});
+
 test('size, aggregate budget, count, binary and timeout omissions are provisional', async () => {
   const large = fixtures.get('large-lockfile');
   const result = await scan([...large.files, { path: 'image.png' }, { path: 'src/app.js', content: '1234' }], { ...scanLimits, fileBytes: 20, totalBytes: 21 });

@@ -10,7 +10,7 @@ const lockLine = '  fixture-package@1.0.0: {}\n';
 const largeLock = `lockfileVersion: 9\npackages:\n${lockLine.repeat(Math.ceil(797 * 1024 / lockLine.length))}`;
 
 export const testFixtures = [
-  fixture('readme-rst', 'documentation', ['django/django', 'celery/celery'], [file('README.rst', text('Install', '=======', 'Run pip install .', '', 'Run', '===', 'Run python -m fixture.'))],
+  fixture('readme-rst', 'documentation', ['django/django', 'celery/celery'], [file('README.rst', text('Install', '=======', 'Run pip install .', '', 'Run', '===', 'Run python -m fixture.')), file('fixture/__main__.py', 'print("fixture")')],
     { outcome: 'recognize', subject: 'README.rst' }),
   fixture('readme-without-instructions', 'documentation', ['kelseyhightower/nocode'], [file('README.md', '# No Code\n\nA repository description with no setup instructions.')],
     { outcome: 'report', subject: 'missing install and run instructions' }),
