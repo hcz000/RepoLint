@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { repositoryError } from './repository-error.mjs';
-import { collectScanInput, gitBatchReader, remoteReader } from './scan-input.mjs';
+import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader } from './scan-input.mjs';
 import { buildReport, safePath } from './scan-report.mjs';
 import { normalizeRepositoryUrl } from './repository-adapters.mjs';
 
@@ -156,7 +156,7 @@ async function listFiles(url, includeReport) {
         const maxBuffer = batch.reduce((sum, { size }) => sum + size + 100, 0);
         return (await git('cat-file', ['-C', repository, 'cat-file', '--batch'], { stdin, signal, maxBuffer })).stdout;
       }, remoteReader(url, commit));
-      const input = await collectScanInput(entries, read, undefined, deadline);
+      const input = await collectScanInput(entries, read, gitScanLimits, deadline);
       result.report = buildReport(entries, input, { repository: url, commit });
     }
     return result;

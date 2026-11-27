@@ -14,7 +14,7 @@ const skippedLimit = ref(pageSize);
 const report = ref(null);
 const severityLabels = { critical: '严重', high: '高', medium: '中', low: '低', info: '提示' };
 const coverageLabels = { checked: '已检查', partial: '部分检查', insufficient: '证据不足' };
-const skipLabels = { binary: '二进制', submodule: '子模块', symlink: '符号链接', generated: '生成或第三方产物', time: '超时', count: '文件数超限', budget: '总读取量超限', size: '单文件过大', encoding: '编码不支持', integrity: '内容与提交不一致', unavailable: '读取失败', 'long-line': '超长行（仅跳过这些行）' };
+const skipLabels = { binary: '二进制', submodule: '子模块', symlink: '符号链接', generated: '生成或第三方产物', time: '超时', count: '文件数超限', 'remote-count': '远程读取文件数超限', budget: '总读取量超限', size: '单文件过大', encoding: '编码不支持', integrity: '内容与提交不一致', unavailable: '读取失败', 'long-line': '超长行（仅跳过这些行）' };
 const skippedSummary = computed(() => {
   const counts = new Map();
   for (const { reason } of report.value?.coverage.skipped ?? []) counts.set(reason, (counts.get(reason) ?? 0) + 1);

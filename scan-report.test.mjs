@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { collectScanInput, gitBatchReader, remoteReader, scanLimits } from './scan-input.mjs';
+import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader, scanLimits } from './scan-input.mjs';
 import { buildReport, sourceLink } from './scan-report.mjs';
 import { repositoryError } from './repository-error.mjs';
 import { testFixtures } from './test-fixtures.mjs';
@@ -248,6 +248,29 @@ test('Git batches deduplicate object reads and reject content with the wrong has
   assert.equal((await collectScanInput(entries, local)).documents.size, 2);
   const corrupt = gitBatchReader(async () => Buffer.from(`${oid} blob ${bytes.length}\nwrong\n`), fallback);
   assert.deepEqual((await collectScanInput(entries, corrupt)).skipped.map(item => item.reason), ['integrity', 'integrity']);
+});
+
+test('local Git batches allow 600 files without increasing the remote fallback allowance', async () => {
+  const bytes = Buffer.from('fixture');
+  const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  const local = Array.from({ length: 601 }, (_, index) => ({ path: `src/${String(index).padStart(3, '0')}.js`, oid, size: bytes.length }));
+  let batches = 0;
+  let remote = 0;
+  const createReader = () => gitBatchReader(async () => {
+    batches++;
+    return Buffer.concat([Buffer.from(`${oid} blob ${bytes.length}\n`), bytes, Buffer.from('\n')]);
+  }, async (entry, options) => {
+    remote++;
+    return read(entry, options);
+  });
+  const scanned = await collectScanInput(local, createReader(), gitScanLimits);
+  assert.equal(scanned.documents.size, 600);
+  assert.deepEqual(scanned.skipped, [{ path: local.at(-1).path, reason: 'count' }]);
+  assert.equal(batches, Math.ceil(600 / gitScanLimits.batchFiles));
+  const fallback = await collectScanInput(local.slice(0, 121).map(({ path }) => ({ path })), createReader(), gitScanLimits);
+  assert.equal(remote, 120);
+  assert.equal(fallback.documents.size, 120);
+  assert.deepEqual(fallback.skipped, [{ path: local[120].path, reason: 'remote-count' }]);
 });
 
 test('remote adapter reads by commit and verifies the exact Git blob without network', async () => {

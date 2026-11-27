@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { adapterForRepository } from './repository-adapters.mjs';
 
 export const scanLimits = { fileBytes: 1024 * 1024, totalBytes: 8 * 1024 * 1024, files: 120, milliseconds: 20_000, lineLength: 16_384, concurrency: 4 };
+export const gitScanLimits = { ...scanLimits, files: 600, remoteFiles: scanLimits.files, batchFiles: 32 };
 const generated = /(?:^|\/)(?:node_modules|vendor|dist|generated|__generated__|coverage)(?:\/|$)|\.min\.(?:js|css)$/i;
 const binary = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|jar|wasm|exe|dll|woff2?|ttf|mp[34]|bin)$/i;
 const basename = path => path.split('/').at(-1);
@@ -63,10 +64,16 @@ export function remoteReader(repository, commit, fetchFile = fetch) {
   };
 }
 
-export function gitBatchReader(runBatch, fallback) {
-  const read = (entry, options) => fallback(entry, options);
+export function gitBatchReader(runBatch, fallback, remoteFiles = gitScanLimits.remoteFiles) {
+  let remoteAttempts = 0;
+  const read = (entry, options) => {
+    if (remoteAttempts >= remoteFiles) return { reason: 'remote-count' };
+    remoteAttempts++;
+    return fallback(entry, options);
+  };
+  read.localSize = entry => Number.isSafeInteger(entry.size) && entry.size >= 0 && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.oid) ? entry.size : null;
   read.batch = async (entries, cap, signal) => {
-    const local = [...new Map(entries.filter(entry => Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= cap && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.oid)).map(entry => [entry.oid, entry])).values()];
+    const local = [...new Map(entries.filter(entry => read.localSize(entry) !== null && entry.size <= cap).map(entry => [entry.oid, entry])).values()];
     const blobs = new Map();
     if (local.length) {
       const output = await runBatch(local, signal);
@@ -86,7 +93,7 @@ export function gitBatchReader(runBatch, fallback) {
       if (entry.size > cap) return { reason: 'size' };
       const result = blobs.get(entry.oid);
       if (!result) return read(entry, options);
-      if (result.bytes) options.consume(result.bytes.length);
+      options.consume(entry.size);
       return result;
     };
   };
@@ -122,8 +129,20 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
         break;
       }
       const cap = Math.min(remaining, limits.fileBytes);
-      const size = Math.min(limits.concurrency ?? scanLimits.concurrency, attemptLimit - attempts, Math.max(1, Math.floor(remaining / cap)));
-      const batch = group.slice(offset, offset + size);
+      const concurrency = limits.concurrency ?? scanLimits.concurrency;
+      const batch = [];
+      let reserved = 0;
+      let remote = 0;
+      const batchLimit = Math.min(limits.batchFiles ?? concurrency, attemptLimit - attempts, group.length - offset);
+      for (let index = 0; index < batchLimit; index++) {
+        const entry = group[offset + index];
+        const localSize = read.localSize?.(entry) ?? null;
+        const cost = localSize === null ? cap : localSize > cap ? 0 : localSize;
+        if (reserved + cost > remaining || (localSize === null && remote >= concurrency)) break;
+        reserved += cost;
+        if (localSize === null) remote++;
+        batch.push(entry);
+      }
       const signal = AbortSignal.timeout(time);
       attempts += batch.length;
       offset += batch.length;
