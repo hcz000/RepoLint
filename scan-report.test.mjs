@@ -250,7 +250,7 @@ test('Git batches deduplicate object reads and reject content with the wrong has
   assert.deepEqual((await collectScanInput(entries, corrupt)).skipped.map(item => item.reason), ['integrity', 'integrity']);
 });
 
-test('local Git batches allow 600 files without increasing the remote fallback allowance', async () => {
+test('local Git batches can exceed 600 files without increasing the remote fallback allowance', async () => {
   const bytes = Buffer.from('fixture');
   const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
   const local = Array.from({ length: 601 }, (_, index) => ({ path: `src/${String(index).padStart(3, '0')}.js`, oid, size: bytes.length }));
@@ -264,13 +264,34 @@ test('local Git batches allow 600 files without increasing the remote fallback a
     return read(entry, options);
   });
   const scanned = await collectScanInput(local, createReader(), gitScanLimits);
-  assert.equal(scanned.documents.size, 600);
-  assert.deepEqual(scanned.skipped, [{ path: local.at(-1).path, reason: 'count' }]);
-  assert.equal(batches, Math.ceil(600 / gitScanLimits.batchFiles));
+  assert.equal(gitScanLimits.files, 20_000);
+  assert.equal(scanned.documents.size, 601);
+  assert.deepEqual(scanned.skipped, []);
+  assert.equal(batches, Math.ceil(local.length / gitScanLimits.batchFiles));
   const fallback = await collectScanInput(local.slice(0, 121).map(({ path }) => ({ path })), createReader(), gitScanLimits);
   assert.equal(remote, 120);
   assert.equal(fallback.documents.size, 120);
   assert.deepEqual(fallback.skipped, [{ path: local[120].path, reason: 'remote-count' }]);
+});
+
+test('remote fallback has its own byte and time budgets', async () => {
+  const files = [{ path: 'src/a.js', content: '1234' }, { path: 'src/b.js', content: '5678' }];
+  const noLocal = async () => { throw new Error('Unexpected local batch'); };
+  const reader = gitBatchReader(noLocal, read, { remoteBytes: 6 });
+  const input = await collectScanInput(files, reader, gitScanLimits);
+  assert.equal(input.bytes, 6);
+  assert.deepEqual([...input.documents.keys()], ['src/a.js']);
+  assert.deepEqual(input.skipped, [{ path: 'src/b.js', reason: 'remote-budget' }]);
+  const expired = await collectScanInput(files, gitBatchReader(noLocal, read, { deadline: 0 }), gitScanLimits);
+  assert.deepEqual(expired.skipped.map(item => item.reason), ['remote-time', 'remote-time']);
+});
+
+test('line limit is measured in bytes and keeps original line positions', async () => {
+  const exact = '界'.repeat(21_845) + 'a';
+  const path = 'src/example.txt';
+  const input = await collectScanInput([{ path, content: exact + '\r\n' + exact + 'b\rshort\n' }], read);
+  assert.deepEqual(input.documents.get(path), [exact, null, 'short']);
+  assert.deepEqual(input.skipped, [{ path, reason: 'long-line' }]);
 });
 
 test('remote adapter reads by commit and verifies the exact Git blob without network', async () => {

@@ -20,11 +20,13 @@ const activeScans = new Map();
 const waitingScans = [];
 const maxQueued = 4;
 const maxSubscribers = 16;
-const treeBytes = 4 * 1024 * 1024;
-const treeEntries = 12_000;
+const treeBytes = 8 * 1024 * 1024;
+const treeEntries = gitScanLimits.files;
+const pathBytes = 8 * 1024;
+const responseBytes = 16 * 1024 * 1024;
 const packBytes = 128 * 1024 * 1024;
 const configuredTimeout = Number(process.env.REPOLINT_SCAN_TIMEOUT_MS);
-const scanMilliseconds = Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 45_000 ? configuredTimeout : 45_000;
+const scanMilliseconds = Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 60_000 ? configuredTimeout : 60_000;
 
 function repositoryUrl(input) {
   return normalizeRepositoryUrl(input)?.repository ?? null;
@@ -53,7 +55,9 @@ async function debugRepositories(response) {
 }
 
 async function listFiles(url, includeReport) {
-  const deadline = performance.now() + scanMilliseconds;
+  const started = performance.now();
+  const deadline = started + scanMilliseconds;
+  const remoteDeadline = Math.min(deadline, started + gitScanLimits.remoteMilliseconds);
   const parent = resolve(tmpdir());
   const workspace = resolve(await mkdtemp(join(parent, 'repolint-')));
   if (dirname(workspace) !== parent || !workspace.startsWith(join(parent, 'repolint-'))) {
@@ -130,7 +134,7 @@ async function listFiles(url, includeReport) {
     ]);
     if (clone.stderr.includes('You appear to have cloned an empty repository.')) {
       const result = { commit: null, files: [] };
-      if (includeReport) result.report = buildReport([], await collectScanInput([], null), { repository: url });
+      if (includeReport) result.report = buildReport([], await collectScanInput([], null, gitScanLimits, deadline), { repository: url });
       return result;
     }
     const head = await git('rev-parse', ['-C', repository, 'rev-parse', '--verify', 'HEAD']);
@@ -139,12 +143,12 @@ async function listFiles(url, includeReport) {
     const entries = [];
     for (let start = 0, end; start < stdout.length; start = end + 1) {
       end = stdout.indexOf('\0', start);
-      if (end < 0 || end - start > 8_192 || entries.length >= treeEntries) {
+      if (end < 0 || end - start > pathBytes + 128 || entries.length >= treeEntries) {
         throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
       }
       const entry = stdout.slice(start, end);
-      if (Buffer.byteLength(entry) > 8_192) throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
       const separator = entry.indexOf('\t');
+      if (separator < 0 || Buffer.byteLength(entry.slice(separator + 1)) > pathBytes) throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
       const [mode, , oid, size] = entry.slice(0, separator).split(/\s+/);
       entries.push({ path: entry.slice(separator + 1), submodule: mode === '160000', mode, oid, size: /^\d+$/.test(size ?? '') ? Number(size) : null });
     }
@@ -155,10 +159,12 @@ async function listFiles(url, includeReport) {
         const stdin = batch.map(({ oid }) => `${oid}\n`).join('');
         const maxBuffer = batch.reduce((sum, { size }) => sum + size + 100, 0);
         return (await git('cat-file', ['-C', repository, 'cat-file', '--batch'], { stdin, signal, maxBuffer })).stdout;
-      }, remoteReader(url, commit));
+      }, remoteReader(url, commit), { deadline: remoteDeadline });
       const input = await collectScanInput(entries, read, gitScanLimits, deadline);
+      if (performance.now() >= deadline) throw Object.assign(new Error(), { code: 'SCAN_DEADLINE' });
       result.report = buildReport(entries, input, { repository: url, commit });
     }
+    if (performance.now() >= deadline) throw Object.assign(new Error(), { code: 'SCAN_DEADLINE' });
     return result;
   } catch (error) {
     readFailed = true;
@@ -196,7 +202,11 @@ function startNextScan() {
     for (const complete of job.subscribers) complete(result);
     startNextScan();
   }
-  listFiles(job.url, job.includeReport).then(result => JSON.stringify(result)).then(
+  listFiles(job.url, job.includeReport).then(result => {
+    const body = JSON.stringify(result);
+    if (Buffer.byteLength(body) > responseBytes) throw Object.assign(new Error(), { code: 'RESPONSE_TOO_LARGE' });
+    return body;
+  }).then(
     body => finish({ status: 200, body }),
     error => {
       const { status, body } = repositoryError(error);

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { adapterForRepository } from './repository-adapters.mjs';
 
-export const scanLimits = { fileBytes: 1024 * 1024, totalBytes: 8 * 1024 * 1024, files: 120, milliseconds: 20_000, lineLength: 16_384, concurrency: 4 };
-export const gitScanLimits = { ...scanLimits, files: 600, remoteFiles: scanLimits.files, batchFiles: 32 };
+export const scanLimits = { fileBytes: 1024 * 1024, totalBytes: 8 * 1024 * 1024, files: 120, milliseconds: 45_000, lineLength: 64 * 1024, concurrency: 4 };
+export const gitScanLimits = { ...scanLimits, totalBytes: 32 * 1024 * 1024, files: 20_000, milliseconds: 60_000, remoteFiles: scanLimits.files, remoteBytes: scanLimits.totalBytes, remoteMilliseconds: scanLimits.milliseconds, batchFiles: 32 };
 const generated = /(?:^|\/)(?:node_modules|vendor|dist|generated|__generated__|coverage)(?:\/|$)|\.min\.(?:js|css)$/i;
 const binary = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|jar|wasm|exe|dll|woff2?|ttf|mp[34]|bin)$/i;
 const basename = path => path.split('/').at(-1);
@@ -64,13 +64,34 @@ export function remoteReader(repository, commit, fetchFile = fetch) {
   };
 }
 
-export function gitBatchReader(runBatch, fallback, remoteFiles = gitScanLimits.remoteFiles) {
+export function gitBatchReader(runBatch, fallback, { deadline = performance.now() + gitScanLimits.remoteMilliseconds, remoteFiles = gitScanLimits.remoteFiles, remoteBytes = gitScanLimits.remoteBytes } = {}) {
   let remoteAttempts = 0;
-  const read = (entry, options) => {
+  let used = 0;
+  let reserved = 0;
+  const read = async (entry, options) => {
+    const time = Math.floor(deadline - performance.now());
+    if (time <= 0) return { reason: 'remote-time' };
     if (remoteAttempts >= remoteFiles) return { reason: 'remote-count' };
+    const cap = Math.min(options.cap, remoteBytes - used - reserved);
+    if (cap <= 0) return { reason: 'remote-budget' };
     remoteAttempts++;
-    return fallback(entry, options);
+    reserved += cap;
+    let bytes = 0;
+    const timeout = AbortSignal.timeout(time);
+    const signal = AbortSignal.any([options.signal, timeout]);
+    try {
+      const result = await fallback(entry, { cap, signal, consume: size => { bytes = Math.min(cap, bytes + size); } });
+      return result.reason === 'size' && cap < options.cap ? { reason: 'remote-budget' } : result;
+    } catch (error) {
+      if (timeout.aborted) return { reason: 'remote-time' };
+      throw error;
+    } finally {
+      reserved -= cap;
+      used += bytes;
+      options.consume(bytes);
+    }
   };
+  read.remoteRemaining = () => remoteBytes - used - reserved;
   read.localSize = entry => Number.isSafeInteger(entry.size) && entry.size >= 0 && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.oid) ? entry.size : null;
   read.batch = async (entries, cap, signal) => {
     const local = [...new Map(entries.filter(entry => read.localSize(entry) !== null && entry.size <= cap).map(entry => [entry.oid, entry])).values()];
@@ -133,12 +154,14 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
       const batch = [];
       let reserved = 0;
       let remote = 0;
+      const remoteCapacity = read.remoteRemaining?.() ?? Infinity;
       const batchLimit = Math.min(limits.batchFiles ?? concurrency, attemptLimit - attempts, group.length - offset);
       for (let index = 0; index < batchLimit; index++) {
         const entry = group[offset + index];
         const localSize = read.localSize?.(entry) ?? null;
         const cost = localSize === null ? cap : localSize > cap ? 0 : localSize;
         if (reserved + cost > remaining || (localSize === null && remote >= concurrency)) break;
+        if (localSize === null && remote && remoteCapacity > 0 && (remote + 1) * cap > remoteCapacity) break;
         reserved += cost;
         if (localSize === null) remote++;
         batch.push(entry);
@@ -180,8 +203,20 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
       if (/[\x01-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(content)) return skip('binary');
       const lines = content ? content.split(/\r\n|\n|\r/) : [];
       if (lines.at(-1) === '') lines.pop();
-      const reason = lines.some(line => line.length > limits.lineLength) ? 'long-line' : null;
-      return { bytes, reason, lines: lines.map(line => line.length > limits.lineLength ? null : line) };
+      let reason = null;
+      let start = data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf ? 3 : 0;
+      let lineIndex = 0;
+      for (let offset = start; offset <= data.length; offset++) {
+        if (offset < data.length && data[offset] !== 10 && data[offset] !== 13) continue;
+        if (offset - start > limits.lineLength) {
+          lines[lineIndex] = null;
+          reason = 'long-line';
+        }
+        if (data[offset] === 13 && data[offset + 1] === 10) offset++;
+        start = offset + 1;
+        lineIndex++;
+      }
+      return { bytes, reason, lines };
     } catch {
       return skip(signal.aborted ? 'time' : 'unavailable');
     }

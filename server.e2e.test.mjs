@@ -94,6 +94,16 @@ test('rejects oversized Git packs and trees without returning incomplete snapsho
   }
 });
 
+test('enforces path and JSON response limits without returning a truncated list', async () => {
+  for (const [mode, code] of [['path', 'FILE_LIST_TOO_LARGE'], ['response', 'RESPONSE_TOO_LARGE']]) {
+    const { base } = await startServer({ REPOLINT_TEST_TREE_LIMIT: mode });
+    const url = new URL('fixture', 'https:' + '//github.com/example/').href;
+    const response = await jsonRequest(base, url);
+    assert.equal(response.status, 422);
+    assert.equal((await response.json()).code, code);
+  }
+});
+
 test('lists a default-commit tree through the HTTP API without running repository code', async () => {
   const { base } = await startServer();
   const response = await jsonRequest(base, 'https://github.com/example/fixture');

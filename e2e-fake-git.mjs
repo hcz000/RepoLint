@@ -36,8 +36,13 @@ if (args.includes('rev-parse')) {
   process.exit(0);
 }
 if (args.includes('ls-tree')) {
-  const output = process.env.REPOLINT_TEST_REPORT ? [...fixtureBlobs].map(([oid, { path, bytes }]) =>
-    `100644 blob ${oid} ${bytes.length}\t${path}\0`).join('') : process.env.REPOLINT_TEST_TREE_LIMIT ? files.repeat(3_001) : files;
+  let output = files;
+  if (process.env.REPOLINT_TEST_REPORT) output = [...fixtureBlobs].map(([oid, { path, bytes }]) =>
+    `100644 blob ${oid} ${bytes.length}\t${path}\0`).join('');
+  const treeMode = process.env.REPOLINT_TEST_TREE_LIMIT;
+  if (treeMode === '1') output = files.repeat(5_001);
+  if (treeMode === 'path') output = `100644 blob ${'a'.repeat(40)}\t${'a'.repeat(8_193)}\0`;
+  if (treeMode === 'response') output = Array.from({ length: 2_100 }, (_, index) => `100644 blob ${'a'.repeat(40)}\t${index}${'\x07'.repeat(1_400)}\0`).join('');
   await new Promise(resolve => process.stdout.write(output, resolve));
   process.exit(0);
 }
