@@ -1,0 +1,87 @@
+name: RepoLint Setup CI
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      exit_code: ${{ steps.compare.outputs.exit_code }}
+    steps:
+      - name: Check out trusted base revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Fetch PR as Git objects and compare
+        id: compare
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SOURCE_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git -c protocol.allow=never -c protocol.https.allow=always fetch --no-tags --no-recurse-submodules --depth=1 "$SOURCE_REPOSITORY" "refs/pull/$PR_NUMBER/head"
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$HEAD_SHA" ]]; then
+            echo 'The PR head changed while fetching; refusing to scan a different revision.'
+            exit 3
+          fi
+          result="$RUNNER_TEMP/repolint-result.json"
+          code=0
+          node setup-cli.mjs compare --json --local . --repository "$SOURCE_REPOSITORY" --base "$BASE_SHA" --head "$HEAD_SHA" > "$result" || code=$?
+          case "$code" in 0|1|2|3) ;; *) code=3 ;; esac
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          REPOLINT_RESULT="$result" node --input-type=module <<'JS'
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const result = JSON.parse(readFileSync(process.env.REPOLINT_RESULT, 'utf8'));
+          const labels = ['No new setup blocker', 'New setup blocker', 'Insufficient setup evidence', 'Scanner error'];
+          const rows = ['## RepoLint Setup CI', '', labels[result.exitCode] ?? 'Scanner error', ''];
+          for (const plan of result.added ?? []) {
+            for (const { url } of plan.evidence) {
+              if (url?.startsWith(`${process.env.SOURCE_REPOSITORY}/blob/${process.env.HEAD_SHA}/`)) rows.push(`- <${url}>`);
+            }
+          }
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, rows.join('\n') + '\n');
+          JS
+
+  status:
+    if: ${{ always() && !cancelled() }}
+    needs: scan
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Publish status on PR head
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SCAN_RESULT: ${{ needs.scan.result }}
+          EXIT_CODE: ${{ needs.scan.outputs.exit_code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$SCAN_RESULT" != success ]]; then EXIT_CODE=3; fi
+          case "$EXIT_CODE" in
+            0) state=success; description='No new setup blocker in the checked scope' ;;
+            1) state=failure; description='Confirmed new setup blocker' ;;
+            2) state=error; description='Insufficient setup evidence; no pass verdict' ;;
+            *) state=error; description='Setup scan could not finish' ;;
+          esac
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$state" -f context='RepoLint / Setup CI' \
+            -f description="$description" -f target_url="$RUN_URL" >/dev/null
+          [[ "$state" == success ]]
