@@ -132,7 +132,7 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
   const groups = [[], [], [], []];
   const ordered = [...entries].sort((left, right) => Number(left.path.includes('/')) - Number(right.path.includes('/')) || (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
   for (const entry of ordered) {
-    const reason = entry.submodule ? 'submodule' : entry.mode === '120000' ? 'symlink' : generated.test(entry.path) ? 'generated' : binary.test(entry.path) ? 'binary' : null;
+    const reason = entry.path.startsWith('\0') ? 'path-encoding' : entry.submodule ? 'submodule' : entry.mode === '120000' ? 'symlink' : generated.test(entry.path) ? 'generated' : binary.test(entry.path) ? 'binary' : null;
     if (reason) skipped.push({ path: entry.path, reason });
     else groups[priority(entry.path)].push(entry);
   }

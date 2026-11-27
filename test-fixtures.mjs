@@ -15,7 +15,7 @@ export const testFixtures = [
   fixture('readme-without-instructions', 'documentation', ['kelseyhightower/nocode'], [file('README.md', '# No Code\n\nA repository description with no setup instructions.')],
     { outcome: 'report', subject: 'missing install and run instructions' }),
   fixture('no-runnable-entry', 'documentation', ['kelseyhightower/nocode'], [file('README.md', '# No Code'), file('Dockerfile', 'FROM scratch\n'), file('LICENSE'), file('STYLE.md')],
-    { outcome: 'report', subject: 'missing startup entry', maxScore: 60 }),
+    { outcome: 'report', subject: 'missing startup entry' }),
   fixture('ignore-collection', 'documentation', ['github/gitignore'], [file('README.md', '# Ignore templates'), file('Python.gitignore', '__pycache__/'), file('Node.gitignore', 'node_modules/')],
     { outcome: 'report', subject: 'missing dependency manifest and startup entry' }),
   fixture('multiple-python-manifests', 'documentation', ['celery/celery'], [file('setup.py', 'from setuptools import setup\nsetup()'), file('setup.cfg', '[metadata]\nname = fixture'), file('pyproject.toml', '[build-system]\nrequires = ["setuptools"]')],

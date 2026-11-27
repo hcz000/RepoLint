@@ -22,6 +22,11 @@ if (args.includes('clone')) {
   await mkdir(destination, { recursive: true });
   if (args.at(-2).endsWith('/slow.git')) await setTimeout(10_000);
   if (process.env.REPOLINT_TEST_CLONE_DELAY) await setTimeout(Number(process.env.REPOLINT_TEST_CLONE_DELAY));
+  if (process.env.REPOLINT_TEST_PACK_IO) {
+    await mkdir(join(destination, 'objects'), { recursive: true });
+    const file = await open(join(destination, 'objects', 'pack'), 'w');
+    await file.close();
+  }
   if (process.env.REPOLINT_TEST_PACK_LIMIT) {
     const pack = join(destination, 'objects', 'pack');
     await mkdir(pack, { recursive: true });
@@ -40,6 +45,11 @@ if (args.includes('ls-tree')) {
   if (process.env.REPOLINT_TEST_REPORT) output = [...fixtureBlobs].map(([oid, { path, bytes }]) =>
     `100644 blob ${oid} ${bytes.length}\t${path}\0`).join('');
   const treeMode = process.env.REPOLINT_TEST_TREE_LIMIT;
+  if (treeMode === 'encoding') {
+    const header = Buffer.from(`100644 blob ${'a'.repeat(40)} 0\tfixture-`);
+    const tail = Buffer.from('.txt\0');
+    output = Buffer.concat([header, Buffer.from([0xfe]), tail, header, Buffer.from([0xff]), tail]);
+  }
   if (treeMode === '1') output = files.repeat(5_001);
   if (treeMode === 'path') output = `100644 blob ${'a'.repeat(40)}\t${'a'.repeat(8_193)}\0`;
   if (treeMode === 'response') output = Array.from({ length: 2_100 }, (_, index) => `100644 blob ${'a'.repeat(40)}\t${index}${'\x07'.repeat(1_400)}\0`).join('');

@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { adapterForRepository } from './repository-adapters.mjs';
 import { priority } from './scan-input.mjs';
 
-const version = '2.3.0';
+const version = '2.4.0';
 const categories = [
   ['documentation', '接手资料完整度', 40], ['windows', 'Windows 兼容性', 15],
   ['paths', '硬编码路径', 15], ['secrets', '凭据风险', 30],
@@ -21,6 +21,7 @@ const testPath = /(?:^|[/.])(?:tests?|testdata|testutils|testcerts|fixtures?|spe
 const placeholder = /^(?:fake(?:[_-]|test|$)|example(?:[_-]|$)|sample(?:[_-]|$)|fixture(?:[_-]|$)|test[_-]?only(?:[_-]|$)|replace[_-]?me(?:[_-]|$)|your[_-]|placeholder(?:[_-]|$)|x+$)/i;
 const pathLiteral = /(?:[A-Za-z]:[\\/]+[^\s'"`<>|;,]+|\/(?:Users|home|private\/var|opt|srv)\/[^\s'"`<>|;,]+|["'`]\/(?!\/|api\/|v\d\/)[^\s'"`<>|;,]+["'`])/gi;
 const regexLiteralArgument = /\b(?:RegExp|re\.compile|regexp\.Compile|Regex::new)\s*\(\s*(?:r(?=["']))?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\$])*`)(?=\s*[,)]|\s*$)|\br(?:"(?=[^\S\r\n]*[\^\[])(?:\\.|[^"\\])*"|'(?=[^\S\r\n]*[\^\[])(?:\\.|[^'\\])*')/g;
+const optionalStep = line => /^(?:\s*(?:[-*+]\s|\d+\.\s))?\s*\*{0,2}(?:optional(?:\s+(?:step|setup))?|可选(?:步骤)?)\*{0,2}\s*[:：]\*{0,2}/i.test(line);
 const base = path => path.split('/').at(-1);
 const directory = path => path.slice(0, path.lastIndexOf('/') + 1);
 const normalize = path => path.replaceAll('\\', '/').replace(/^\.\//, '');
@@ -120,6 +121,7 @@ function secretSignals(line, nextLine, closingLine, jsExpressions = false) {
 }
 
 export function safePath(path) {
+  if (path.startsWith('\0')) return `（无法解码的 Git 路径 #${path.slice(1)}）`;
   return secretSignals(path).length ? '（路径含疑似凭据，已隐藏）' : path;
 }
 
@@ -138,12 +140,12 @@ export function buildReport(entries, input, { repository = null, commit = null }
   const limitations = [];
   const counts = new Map();
   const readable = path => (documents.get(path)?.findIndex(line => line !== null && line.trim()) ?? -1) + 1;
-  const rootEntries = entries.filter(entry => !entry.path.includes('/') && !entry.submodule && entry.mode !== '120000');
+  const rootEntries = entries.filter(entry => !entry.path.includes('/') && !entry.path.startsWith('\0') && !entry.submodule && entry.mode !== '120000');
   const manifests = rootEntries.filter(entry => manifestName.test(entry.path));
-  const filePaths = new Set(entries.filter(entry => !entry.submodule && entry.mode !== '120000').map(entry => entry.path));
+  const filePaths = new Set(entries.filter(entry => !entry.path.startsWith('\0') && !entry.submodule && entry.mode !== '120000').map(entry => entry.path));
   const readme = rootEntries.find(entry => readmeName.test(entry.path)) ?? entries.find(entry => /^\.(?:github|gitlab)\/readme(?:\.[^/]+)?$/i.test(entry.path));
   const context = [readme?.path, ...manifests.map(entry => entry.path), ...rootEntries.map(entry => entry.path)].find(path => path && readable(path)) ?? [...documents.keys()].find(readable);
-  let incompleteStartup = skipped.some(item => item.path === readme?.path || item.path === 'package.json' || /^(?:makefile|(?:start|run|serve)\.(?:sh|bat|cmd|ps1|vbs))$/i.test(item.path));
+  let incompleteStartup = skipped.some(item => item.reason === 'path-encoding' || item.path === readme?.path || item.path === 'package.json' || /^(?:makefile|(?:start|run|serve)\.(?:sh|bat|cmd|ps1|vbs))$/i.test(item.path));
 
   function report(category, code, severity, points, reason, fix, path, line, isContext = false) {
     const id = `${code}-${(counts.get(code) ?? 0) + 1}`;
@@ -155,17 +157,23 @@ export function buildReport(entries, input, { repository = null, commit = null }
     }
     if (counts.get(code) > 20) return;
     const safe = path && safePath(path);
-    const location = safe && line ? { path: safe, line, url: sourceLink(repository, commit, path, line), context: isContext } : null;
+    const url = path && line ? sourceLink(repository, commit, path, line) : null;
+    const location = url ? { path: safe, line, url, context: isContext } : null;
     const item = { id, category, code, severity, reason, fix, location };
     if (location) findings.push(item);
     else limitations.push({ ...item, path: safe || null, url: treeUrl });
+  }
+
+  for (const { path } of entries) {
+    if (path.startsWith('\0')) report('documentation', 'FILE-PATH-ENCODING', 'info', 0, '文件名不是有效 UTF-8，未读取文本或定位到具体文件。', '用 UTF-8 文件名提交后重新扫描。', path);
+    else if (safePath(path) !== path) report('secrets', 'SEC-PATH', 'high', 0, '文件名含疑似凭据，路径已隐藏。', '检查文件名是否含敏感值；如确认泄漏，请由持有者轮换。', path);
   }
 
   const docs = (code, points, reason, fix, preferred = readme?.path) => {
     const path = readable(preferred) ? preferred : context;
     report('documentation', code, 'medium', points, reason, fix, path, readable(path), true);
   };
-  if (!readme) docs('DOC-README', 10, '未发现主 README。', '添加 README，写明环境、安装和启动步骤。');
+  if (!readme && !skipped.some(item => item.reason === 'path-encoding')) docs('DOC-README', 10, '未发现主 README。', '添加 README，写明环境、安装和启动步骤。');
   const readmeLines = documents.get(readme?.path);
   const instruction = line => line && !/^\s*(?:<!--|>|#{1,6}\s|(?:for example|e\.g\.|例如|示例)\s*[:：,])/i.test(line);
   const docsContain = pattern => readmeLines?.some(line => instruction(line) && pattern.test(line));
@@ -229,14 +237,16 @@ export function buildReport(entries, input, { repository = null, commit = null }
     try { scripts = JSON.parse(pkg.join('\n'))?.scripts ?? {}; }
     catch { docs('DOC-MANIFEST-PARSE', 5, '无法解析 package.json。', '修复 JSON 格式并检查 scripts。', 'package.json'); }
   }
-  const localCommand = /(?:^|[\s`])(?:(?:node|python3?|bash|sh|pwsh|powershell)\s+|(?=\.[/\\]))([\p{L}\p{N}_./\\-]+\.(?:py|[cm]?js|ts|sh|bat|cmd|ps1|vbs))(?=$|[\s`.,;])/giu;
+  const localCommand = /(?:^|[\s`])(?:(?:(?:node|python3?|bash|sh|pwsh|powershell)\s+|(?=\.[/\\]))([\p{L}\p{N}_./\\-]+\.(?:py|[cm]?js|ts|sh|bat|cmd|ps1|vbs))|([\p{L}\p{N}_./\\-]+\.(?:bat|cmd)))(?=$|[\s`.,;])/giu;
   const launchCommand = /\b(?:go\s+run\s+\.|cargo\s+run\b|dotnet\s+run\b|docker\s+compose\s+up\b|python3?\s+-m\s+(?!pip\b)[\w.]+|make\s+(start|run|serve)\b)/i;
   const rootStartup = [...documents].some(([path, lines]) => /^(?:start|run|serve)\.(?:sh|bat|cmd|ps1|vbs)$/i.test(path) && lines.some(line => line?.trim()) || /^makefile$/i.test(path) && lines.some(line => /^(?:run|start|serve)\s*:/.test(line ?? '')));
   const startNames = ['start', 'dev', 'serve'];
   const packageCommand = /\b(?:npm\s+(?:run\s+([\w:-]+)|(start)\b)|(?:pnpm|yarn|bun)\s+(?:run\s+([\w:-]+)|(start|dev|serve)\b))/gi;
-  const isStartup = name => !/^(?:build|test|lint|install|format|check)(?::|$)/i.test(name);
+  const isStartup = name => /^(?:start|dev|serve|run|preview)(?::|$)/i.test(name);
+  const nonStartup = name => /^(?:(?:pre|post)?install|setup|build|compile|bundle|test|lint|format|check)(?:[:_.-]|$)/i.test(name);
+  const isExplicitStart = line => /\b(?:start(?:up)?|launch|serve)\b|启动|运行服务/i.test(line);
   const scriptBody = (name, packageScripts = scripts) => Object.hasOwn(packageScripts ?? {}, name) && typeof packageScripts[name] === 'string' && packageScripts[name].trim();
-  const missingTargets = (line, folder = '') => [...line.matchAll(localCommand)].some(match => !filePaths.has(relativePath(folder, match[1])));
+  const missingTargets = (line, folder = '') => [...line.matchAll(localCommand)].some(match => !filePaths.has(relativePath(folder, match[1] ?? match[2])));
   let documentedStartup = false;
   let unknownStartupFolder = false;
   if (readmeLines) {
@@ -248,6 +258,11 @@ export function buildReport(entries, input, { repository = null, commit = null }
       incompleteStartup = true;
       report('documentation', 'DOC-START-DIRECTORY', 'info', 0, '无法静态解析 README 启动命令的工作目录。', '在 README 中给出明确的仓库相对目录。', readme.path, index + 1);
     }
+    function unknownCommand(index) {
+      unknownStartupFolder = true;
+      incompleteStartup = true;
+      report('documentation', 'DOC-START-UNKNOWN', 'info', 0, '仅凭静态证据无法确认该命令是否用于启动。', '标明命令用途，并单独记录启动步骤。', readme.path, index + 1);
+    }
     readmeLines.forEach((line, index) => {
       const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line ?? '');
       if (marker && (!fence || (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()))) {
@@ -256,7 +271,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
         return;
       }
       if (fence && line === null) folder = null;
-      if (!instruction(line)) return;
+      if (!instruction(line) || optionalStep(line)) return;
       if (fence && /^\s*cd(?:\s|$)/i.test(line) && !line.includes('&&')) {
         folder = changeDirectory(folder, line);
         return;
@@ -275,11 +290,27 @@ export function buildReport(entries, input, { repository = null, commit = null }
         }
         if (!packageScripts.has(manifest)) packageScripts.set(manifest, readJson(manifestLines)?.scripts ?? null);
         const body = scriptBody(name, packageScripts.get(manifest));
-        if (body && !missingTargets(body, cwd)) { documentedStartup ||= isStartup(name); continue; }
+        if (body && !missingTargets(body, cwd)) {
+          if (nonStartup(name)) continue;
+          if (isStartup(name) || isExplicitStart(line)) documentedStartup = true;
+          else unknownCommand(index);
+          continue;
+        }
         report('documentation', 'DOC-NPM-SCRIPT', 'high', 8, 'README 引用的包脚本未定义，或其可定位入口不在仓库内。', '修正文档命令，或补充对应脚本与入口。', readme.path, index + 1);
       }
-      const targets = [...commandsWithFolder(line, localCommand, folder)].map(([match, cwd]) =>
-        cwd === null ? null : filePaths.has(relativePath(cwd, match[1])));
+      const targets = [...commandsWithFolder(line, localCommand, folder)].flatMap(([match, cwd]) => {
+        const path = match[1] ?? match[2];
+        const filename = base(normalize(path));
+        if (nonStartup(filename) || /^\s+(?:install|build|check|test)\b/i.test(line.slice(match.index + match[0].length))) return [];
+        if (cwd === null) return [null];
+        const target = relativePath(cwd, path);
+        if (!filePaths.has(target)) return [false];
+        if (!documents.has(target) || !/\.(?:bat|cmd)$/i.test(filename) && !/^(?:start|run|serve|dev|app|main|server|manage)(?:[.-]|$)/i.test(filename) && !isExplicitStart(line)) {
+          unknownCommand(index);
+          return [];
+        }
+        return [true];
+      });
       if (targets.includes(null)) unknownFolder(index);
       if (targets.includes(false)) report('documentation', 'DOC-ENTRY-TARGET', 'high', 8, 'README 启动命令引用了未提交的本地入口。', '修正文件路径，或补充对应入口文件。', readme.path, index + 1);
       if (targets.length && targets.every(Boolean)) documentedStartup = true;
@@ -321,7 +352,6 @@ export function buildReport(entries, input, { repository = null, commit = null }
     windowsNames.set(name, (windowsNames.get(name) ?? 0) + 1);
   }
   const references = line => line.split(/[\s`'";,|&()]+/).map(token => foldPath(token).replace(/\.$/, '')).filter(token => windowsScript.test(token));
-  const optionalStep = line => /^(?:\s*(?:[-*+]\s|\d+\.\s))?\s*\*{0,2}(?:optional(?:\s+(?:step|setup))?|可选(?:步骤)?)\*{0,2}\s*[:：]\*{0,2}/i.test(line);
   const docByScript = new Map();
   for (const [index, raw] of (readmeLines ?? []).entries()) {
     if (!raw) continue;
@@ -344,7 +374,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
     const requiredScript = requiredScripts.find(([, targets]) => targets.has(fullPath) || (fallback && targets.has(name)))?.[0];
     const scriptIndex = requiredScript ? pkg?.findIndex(line => line?.includes(`"${requiredScript}"`)) ?? -1 : -1;
     const posix = docReferences.some(({ line, raw }) => /\b(?:unix|linux|macos|posix)\b|跨平台/.test(line) && /\bor\b|或者|或/.test(line) &&
-      ((/\bmake\b/.test(line) && filePaths.has('Makefile')) || [...raw.matchAll(localCommand)].some(match => /\.sh$/i.test(match[1]) && filePaths.has(normalize(match[1])))));
+      ((/\bmake\b/.test(line) && filePaths.has('Makefile')) || [...raw.matchAll(localCommand)].some(match => /\.sh$/i.test(match[1] ?? '') && filePaths.has(normalize(match[1])))));
     const siblingEntry = [sibling, `${sibling}.sh`].some(candidate => documents.get(candidate)?.some(line => /^#!.*\b(?:ba|da|z|k)?sh\b/.test(line ?? '')) || (candidate.endsWith('.sh') && readable(candidate)));
     const alternatives = !requiredScript && (posix || siblingEntry);
     const psWinOnly = (documents.get(path) ?? []).some(line => /\b(?:cmd\.exe|reg\.exe|WScript|COMObject|HKLM:|HKCU:)\b|\$env:(?:APPDATA|LOCALAPPDATA)\b|[A-Za-z]:\\/i.test(line ?? ''));
@@ -382,7 +412,8 @@ export function buildReport(entries, input, { repository = null, commit = null }
       let convention = false;
       let localPath = fixedProfile;
       for (const [match] of pathSource.matchAll(pathLiteral)) {
-        const value = match.replace(/^["'`]/, '');
+        const value = match.replace(/^["'`]|["'`]$/g, '');
+        if (value === '/users' || value === '/users/') continue;
         if (/^\/(?:usr|etc|tmp|var|dev|proc|sys|bin|sbin)(?:[\/"'`]|$)/i.test(value) && !/^\/var\/(?:home|users)\//i.test(value)) convention = true;
         else if (use || /^[A-Za-z]:|^\/(?:Users|home|private\/var|var\/(?:home|users)|opt|srv)/i.test(value)) localPath = true;
       }
@@ -420,8 +451,8 @@ export function buildReport(entries, input, { repository = null, commit = null }
   const excluded = new Set(skipped.map(item => item.path));
   for (const category of scores) {
     const relevant = entries.filter(({ path }) => category.id === 'documentation'
-      ? priority(path) === 0 || priority(path) === 2
-      : category.id === 'windows' ? windowsScript.test(path) || /^\.github\/workflows\//i.test(path) || priority(path) === 0 || priority(path) === 2
+      ? path.startsWith('\0') || priority(path) === 0 || priority(path) === 2
+      : category.id === 'windows' ? path.startsWith('\0') || windowsScript.test(path) || /^\.github\/workflows\//i.test(path) || priority(path) === 0 || priority(path) === 2
         : true);
     const complete = relevant.filter(({ path }) => documents.has(path) && !excluded.has(path)).length;
     const partial = relevant.filter(({ path }) => documents.has(path) && excluded.has(path)).length;

@@ -1,14 +1,15 @@
 const commitPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 
-function safeRepositoryPath(pathname, allowNested) {
+function safeRepositoryPath(pathname, allowNested, github) {
   const parts = pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').split('/');
-  if (parts.length < 2 || (!allowNested && parts.length !== 2) || parts.some(part => !/^[\w][\w.-]*$/.test(part))) return null;
+  if (parts.length < 2 || (!allowNested && parts.length !== 2) || parts.some((part, index) =>
+    part === '.' || part === '..' || !(github && index === 1 ? /^[\w.-]+$/ : /^[\w][\w.-]*$/).test(part))) return null;
   return parts;
 }
 
 function encodePath(path) {
   const parts = path.split('/');
-  if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\uFFFD'))) return null;
+  if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\0'))) return null;
   return parts.map(encodeURIComponent).join('/');
 }
 
@@ -18,7 +19,7 @@ function createAdapter({ id, host, allowNested = false, rawFile, rawRedirectOrig
     id, host,
     rawRedirectOrigin,
     normalize(pathname) {
-      const project = safeRepositoryPath(pathname, allowNested);
+      const project = safeRepositoryPath(pathname, allowNested, id === 'github');
       return project ? `https://${host}/${project.join('/')}.git` : null;
     },
     rawUrl(repository, commit, path) {

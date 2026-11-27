@@ -71,7 +71,7 @@ test('serves both Vue pages and keeps server files private', async () => {
 test('shares duplicate scans, queues different scans and bounds queue saturation', async () => {
   const { base } = await startServer({ REPOLINT_TEST_CLONE_DELAY: '300' });
   const first = jsonRequest(base, 'https://github.com/example/fixture');
-  const second = jsonRequest(base, 'https://github.com/example/fixture');
+  const second = jsonRequest(base, 'https:' + '//github.com/Example/FIXTURE.git');
   const others = Array.from({ length: 5 }, (_, index) => jsonRequest(base, `https://github.com/example/other-${index}`));
   const [firstResponse, secondResponse, ...different] = await Promise.all([first, second, ...others]);
   assert.equal(firstResponse.status, 200);
@@ -92,6 +92,26 @@ test('rejects oversized Git packs and trees without returning incomplete snapsho
     assert.equal(result.code, code);
     assert.equal(result.files, undefined);
   }
+});
+
+test('Git pack monitor I/O failure is not reported as a timeout', async () => {
+  const { base } = await startServer({ REPOLINT_TEST_PACK_IO: '1' });
+  const response = await jsonRequest(base, 'https:' + '//github.com/example/.github');
+  assert.equal(response.status, 500);
+  assert.equal((await response.json()).code, 'PACK_MONITOR_IO');
+});
+
+test('invalid UTF-8 tree paths cannot merge into one fully scanned document', async () => {
+  const { base } = await startServer({ REPOLINT_TEST_TREE_LIMIT: 'encoding' });
+  const response = await jsonRequest(base, 'https:' + '//github.com/example/.github', true);
+  assert.equal(response.status, 200);
+  const { files, commit, report } = await response.json();
+  assert.equal(new Set(files.map(item => item.path)).size, 2);
+  assert.equal(report.coverage.total, 2);
+  assert.equal(report.coverage.complete, 0);
+  assert.equal(report.score, null);
+  assert.deepEqual(report.coverage.skipped.map(item => item.reason), ['path-encoding', 'path-encoding']);
+  assert.equal(report.limitations.filter(item => item.code === 'FILE-PATH-ENCODING' && item.url.endsWith(`/tree/${commit}`) && !item.location).length, 2);
 });
 
 test('enforces path and JSON response limits without returning a truncated list', async () => {

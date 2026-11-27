@@ -4,6 +4,7 @@ export function repositoryError(error) {
   const { code, gitStage, stderr = '' } = error;
   const fatal = String(stderr).split(/\r?\n/).filter(line => /^(fatal|error): /i.test(line)).join('\n');
   if (code === 'REPOSITORY_PACK_TOO_LARGE') return failure(422, code, 'Git 对象包超过 128 MiB，停止扫描。');
+  if (code === 'PACK_MONITOR_IO') return failure(500, code, '无法读取本地 Git 对象包目录或文件大小，已停止扫描。');
   if (code === 'FILE_LIST_TOO_LARGE') return failure(422, code, '文件树超过扫描上限（8 MiB、20,000 项或单条路径 8 KiB），未返回不完整清单。');
   if (code === 'RESPONSE_TOO_LARGE') return failure(422, code, '扫描结果超过 16 MiB 响应上限，未返回截断报告。');
   if (code === 'SCAN_DEADLINE') return failure(504, 'READ_TIMEOUT', '超过扫描时间上限。');

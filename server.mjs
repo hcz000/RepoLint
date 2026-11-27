@@ -71,7 +71,7 @@ async function listFiles(url, includeReport) {
     GIT_TERMINAL_PROMPT: '0',
     LC_ALL: 'C',
   };
-  const git = async (gitStage, args, { stdin, signal, maxBuffer = treeBytes } = {}) => {
+  const git = async (gitStage, args, { stdin, signal, maxBuffer = treeBytes, encoding = stdin ? 'buffer' : 'utf8' } = {}) => {
     const remaining = Math.floor(deadline - performance.now());
     if (remaining <= 0) throw Object.assign(new Error(), { code: 'SCAN_DEADLINE' });
     const command = run(gitCommand, [...gitPrefix, ...[
@@ -79,7 +79,7 @@ async function listFiles(url, includeReport) {
       '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=15',
       '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'fetch.unpackLimit=1',
       ...args,
-    ]], { cwd: workspace, env, timeout: remaining, maxBuffer, signal, encoding: stdin ? 'buffer' : 'utf8', windowsHide: true });
+    ]], { cwd: workspace, env, timeout: remaining, maxBuffer, signal, encoding, windowsHide: true });
     if (stdin) {
       command.child.stdin.on('error', () => {});
       command.child.stdin.end(stdin);
@@ -87,6 +87,7 @@ async function listFiles(url, includeReport) {
     const packDirectory = join(repository, 'objects', 'pack');
     let timer;
     let oversized = false;
+    let packReadFailed = false;
     async function monitorPack() {
       try {
         let size = 0;
@@ -101,7 +102,10 @@ async function listFiles(url, includeReport) {
           command.child.kill();
         }
       } catch (error) {
-        if (error.code !== 'ENOENT') command.child.kill();
+        if (error.code !== 'ENOENT') {
+          packReadFailed = true;
+          command.child.kill();
+        }
       }
     }
     let pending;
@@ -114,10 +118,14 @@ async function listFiles(url, includeReport) {
       await pending;
       if (gitStage === 'clone') await monitorPack();
       if (oversized) throw Object.assign(new Error(), { code: 'REPOSITORY_PACK_TOO_LARGE' });
+      if (packReadFailed) throw Object.assign(new Error(), { code: 'PACK_MONITOR_IO' });
       if (performance.now() >= deadline) throw Object.assign(new Error(), { code: 'SCAN_DEADLINE' });
       return result;
     } catch (error) {
+      clearInterval(timer);
+      await pending;
       if (oversized) throw Object.assign(new Error(), { code: 'REPOSITORY_PACK_TOO_LARGE' });
+      if (packReadFailed) throw Object.assign(new Error(), { code: 'PACK_MONITOR_IO' });
       error.gitStage = gitStage;
       throw error;
     } finally {
@@ -139,18 +147,23 @@ async function listFiles(url, includeReport) {
     }
     const head = await git('rev-parse', ['-C', repository, 'rev-parse', '--verify', 'HEAD']);
     const commit = head.stdout.trim();
-    const { stdout } = await git('ls-tree', ['-C', repository, 'ls-tree', '-rz', ...(includeReport ? ['-l'] : []), '--full-tree', commit]);
+    const { stdout } = await git('ls-tree', ['-C', repository, 'ls-tree', '-rz', ...(includeReport ? ['-l'] : []), '--full-tree', commit], { encoding: 'buffer' });
     const entries = [];
+    const pathDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     for (let start = 0, end; start < stdout.length; start = end + 1) {
       end = stdout.indexOf('\0', start);
       if (end < 0 || end - start > pathBytes + 128 || entries.length >= treeEntries) {
         throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
       }
-      const entry = stdout.slice(start, end);
+      const entry = stdout.subarray(start, end);
       const separator = entry.indexOf('\t');
-      if (separator < 0 || Buffer.byteLength(entry.slice(separator + 1)) > pathBytes) throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
-      const [mode, , oid, size] = entry.slice(0, separator).split(/\s+/);
-      entries.push({ path: entry.slice(separator + 1), submodule: mode === '160000', mode, oid, size: /^\d+$/.test(size ?? '') ? Number(size) : null });
+      const rawPath = entry.subarray(separator + 1);
+      if (separator < 0 || rawPath.length > pathBytes) throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
+      const [mode, , oid, size] = entry.toString('ascii', 0, separator).split(/\s+/);
+      let path;
+      try { path = pathDecoder.decode(rawPath); }
+      catch { path = `\0${entries.length + 1}`; }
+      entries.push({ path, submodule: mode === '160000', mode, oid, size: /^\d+$/.test(size ?? '') ? Number(size) : null });
     }
     const files = entries.map(({ path, submodule }) => ({ path: safePath(path), submodule }));
     const result = { commit, files };
@@ -276,7 +289,8 @@ const server = createServer(async (request, response) => {
     }
     const url = repositoryUrl(input?.url);
     if (!url) return json(response, 400, { error: '请输入 GitHub、GitLab.com、Bitbucket 或 Gitee 的公开仓库 HTTPS 首页链接。' });
-    const key = `${url}\u0000${input.report === true ? 'report' : 'files'}`;
+    const identity = url.slice(8).startsWith('github.com/') ? url.toLowerCase() : url;
+    const key = `${identity}\u0000${input.report === true ? 'report' : 'files'}`;
     let job = activeScans.get(key);
     if (!job) {
       if (waitingScans.length >= maxQueued) return scanBusy(response);

@@ -315,6 +315,42 @@ test('regex arguments do not hide unrelated paths and extensionless READMEs are 
   assert.deepEqual(result.findings.filter(item => item.code === 'PATH-CONTEXT').map(item => item.location.path), ['README']);
 });
 
+test('an exact lowercase users route is not a local user directory', async () => {
+  const result = await scan([{ path: 'app.js', content: 'router.get({ path: "/users" });\nconst path = "/Users/fixture/project";' }]);
+  const paths = result.findings.filter(item => item.category === 'paths');
+  assert.deepEqual(paths.map(item => [item.code, item.severity, item.location.path, item.location.line, item.location.url]), [
+    ['PATH-HARDCODED', 'high', 'app.js', 2, `${repository.slice(0, -4)}/blob/${commit}/app.js#L2`],
+  ]);
+});
+
+test('build and install steps are not startup; ambiguous and Windows commands stay distinct', async () => {
+  const inputs = ['node build.js', 'bash install.sh', 'python setup.py install'];
+  const docs = content => ({ path: 'README.md', content });
+  const report = await scan([docs(inputs.join('\n')), ...['build.js', 'install.sh', 'setup.py'].map(path => ({ path, content: 'fixture' }))]);
+  assert.ok(codes(report).includes('DOC-START'));
+  assert.ok(!codes(report).includes('DOC-ENTRY-TARGET'));
+  const ambiguous = await scan([docs('Run `node tool.js`'), { path: 'tool.js', content: 'export {}' }]);
+  assert.ok(!codes(ambiguous).includes('DOC-START'));
+  assert.equal(ambiguous.findings.find(item => item.code === 'DOC-START-UNKNOWN').location.line, 1);
+  assert.equal(ambiguous.score, null);
+  for (const path of ['start.cmd', 'tools/launch.cmd']) {
+    const windows = await scan([docs(`Run \`${path}\``), { path, content: '@echo off' }]);
+    assert.ok(!codes(windows).includes('DOC-START'));
+    const finding = windows.findings.find(item => item.code === 'WIN-02');
+    assert.equal(finding.location.url, `${repository.slice(0, -4)}/blob/${commit}/README.md#L1`);
+  }
+});
+
+test('credential-shaped paths have only commit-tree evidence', async () => {
+  const path = ['sk', 'FAKE-TEST-HIDE-PATH.txt'].join('-');
+  const report = await scan([{ path, content: 'const path = "/Users/fixture/project";' }]);
+  assert.ok(!report.findings.some(item => item.code === 'PATH-HARDCODED'));
+  const evidence = report.limitations.find(item => item.code === 'PATH-HARDCODED');
+  assert.equal(evidence.url, `${repository.slice(0, -4)}/tree/${commit}`);
+  assert.equal(evidence.location, null);
+  assert.ok(!JSON.stringify(report).includes(path));
+});
+
 test('only path evidence in runtime references incurs the high-risk deduction', async () => {
   const files = [
     { path: 'README.md', content: 'Example: /Users/fixture/app' },
