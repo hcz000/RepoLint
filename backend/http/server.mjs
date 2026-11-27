@@ -1,16 +1,16 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { repositoryError } from './repository-error.mjs';
-import { normalizeRepositoryUrl } from './repository-adapters.mjs';
-import { createAiReview } from './ai-review.mjs';
-import { listFiles } from './repository-scan.mjs';
-import { createScanQueue } from './scan-queue.mjs';
+import { repositoryError } from '../repository/repository-error.mjs';
+import { normalizeRepositoryUrl } from '../repository/repository-adapters.mjs';
+import { createAiReview } from '../ai/ai-review.mjs';
+import { listFiles } from '../scan/repository-scan.mjs';
+import { createScanQueue } from '../scan/scan-queue.mjs';
 
 export { listFiles };
 
-const dist = new URL('../dist/', import.meta.url);
-const debugConfig = new URL('../debug-repositories.json', import.meta.url);
+const dist = new URL('../../dist/', import.meta.url);
+const debugConfig = new URL('../../debug-repositories.json', import.meta.url);
 const host = '127.0.0.1';
 const port = Number(process.env.PORT ?? 3000);
 const responseBytes = 16 * 1024 * 1024;

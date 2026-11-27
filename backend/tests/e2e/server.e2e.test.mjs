@@ -4,11 +4,11 @@ import { once } from 'node:events';
 import { setTimeout } from 'node:timers/promises';
 import { test, afterEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { testFixtures } from './test-fixtures.mjs';
+import { testFixtures } from '../fixtures/test-fixtures.mjs';
 
 const children = new Set();
-const fakeGit = fileURLToPath(new URL('./e2e-fake-git.mjs', import.meta.url));
-const server = fileURLToPath(new URL('./server.mjs', import.meta.url));
+const fakeGit = fileURLToPath(new URL('../fixtures/e2e-fake-git.mjs', import.meta.url));
+const server = fileURLToPath(new URL('../../http/server.mjs', import.meta.url));
 const startServer = async (extra = {}) => {
   const child = spawn(process.execPath, [server], {
     env: { ...process.env, PORT: '0', REPOLINT_GIT_COMMAND: process.execPath, REPOLINT_GIT_PREFIX: JSON.stringify([fakeGit]), ...extra },

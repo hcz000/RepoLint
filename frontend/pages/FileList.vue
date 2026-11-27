@@ -1,6 +1,6 @@
 <script setup lang='ts'>
 import { computed, ref } from 'vue';
-import { displayReport, isAiReview, isScanReport, isSetupContract, type AiReview, type RepositoryFile, type ScanReport, type ScanResponse } from './scan-response';
+import { displayReport, isAiReview, isScanReport, isSetupContract, type AiReview, type RepositoryFile, type ScanReport, type ScanResponse } from '../api/scan-response';
 
 const url = ref('');
 const status = ref('');

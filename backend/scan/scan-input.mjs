@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { adapterForRepository } from './repository-adapters.mjs';
+import { adapterForRepository } from '../repository/repository-adapters.mjs';
 
 export const scanLimits = { fileBytes: 1024 * 1024, totalBytes: 8 * 1024 * 1024, files: 120, milliseconds: 45_000, lineLength: 64 * 1024, concurrency: 4 };
 export const gitScanLimits = { ...scanLimits, totalBytes: 32 * 1024 * 1024, files: 20_000, milliseconds: 60_000, remoteFiles: scanLimits.files, remoteBytes: scanLimits.totalBytes, remoteMilliseconds: scanLimits.milliseconds, batchFiles: 32 };

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { normalizeRepositoryUrl } from './repository-adapters.mjs';
-import { collectScanInput, remoteReader } from './scan-input.mjs';
+import { normalizeRepositoryUrl } from '../../repository/repository-adapters.mjs';
+import { collectScanInput, remoteReader } from '../../scan/scan-input.mjs';
 
 const commit = 'a'.repeat(40);
 

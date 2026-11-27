@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { adapterForRepository } from './repository-adapters.mjs';
+import { adapterForRepository } from '../repository/repository-adapters.mjs';
 import { priority } from './scan-input.mjs';
 
 const version = '2.6.0';

@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader, scanLimits } from './scan-input.mjs';
-import { buildReport, sourceLink } from './scan-report.mjs';
-import { repositoryError } from './repository-error.mjs';
-import { testFixtures } from './test-fixtures.mjs';
-import { displayReport, isScanReport, isSetupContract } from '../frontend/scan-response.ts';
+import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader, scanLimits } from '../../scan/scan-input.mjs';
+import { buildReport, sourceLink } from '../../scan/scan-report.mjs';
+import { repositoryError } from '../../repository/repository-error.mjs';
+import { testFixtures } from '../fixtures/test-fixtures.mjs';
+import { displayReport, isScanReport, isSetupContract } from '../../../frontend/api/scan-response.ts';
 
 const commit = '0123456789abcdef0123456789abcdef01234567';
 const repository = 'https://github.com/example/fixture.git';

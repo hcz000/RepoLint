@@ -1,6 +1,6 @@
 import { createApp } from 'vue';
-import FileList from './FileList.vue';
-import DebugPage from './DebugPage.vue';
+import FileList from './pages/FileList.vue';
+import DebugPage from './pages/DebugPage.vue';
 
 const debug = window.location.pathname === '/__debug';
 document.title = debug ? 'RepoLint · 扫描调试' : 'RepoLint · 仓库文件清单';

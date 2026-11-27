@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const script = fileURLToPath(new URL('./setup-cli.mjs', import.meta.url));
+const script = fileURLToPath(new URL('../../cli/setup-cli.mjs', import.meta.url));
 const repository = 'https:' + '//github.com/example/fixture';
 
 async function cli(...args) {

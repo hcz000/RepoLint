@@ -1,6 +1,6 @@
 <script setup lang='ts'>
 import { onMounted, ref } from 'vue';
-import type { ApiError, DebugRepository } from './scan-response';
+import type { ApiError, DebugRepository } from '../api/scan-response';
 
 const repositories = ref<DebugRepository[]>([]);
 const url = ref('');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createAiReview } from './ai-review.mjs';
+import { createAiReview } from '../../ai/ai-review.mjs';
 
 const commit = 'a'.repeat(40);
 const evidence = { path: 'fixture-doc.md', line: 7, url: `https://github.com/example/fixture/blob/${commit}/fixture-doc.md#L7` };

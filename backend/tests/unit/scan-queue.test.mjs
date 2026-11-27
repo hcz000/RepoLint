@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createScanQueue } from './scan-queue.mjs';
+import { createScanQueue } from '../../scan/scan-queue.mjs';
 
 test('shares only matching work and drops queued scans after the last subscriber leaves', async () => {
   const gate = Promise.withResolvers();

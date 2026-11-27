@@ -8,7 +8,7 @@ const enabled = process.env.REPOLINT_NETWORK_TEST === '1';
 let child;
 
 test('GitHub public repository network smoke test', { skip: !enabled, timeout: 90_000 }, async context => {
-  const server = fileURLToPath(new URL('./server.mjs', import.meta.url));
+  const server = fileURLToPath(new URL('../../http/server.mjs', import.meta.url));
   child = spawn(process.execPath, [server], { env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
   const [line] = await once(child.stdout, 'data');
   const base = line.toString().trim().split(' ').at(-1);

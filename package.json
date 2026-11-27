@@ -3,9 +3,9 @@
   "private": true,
   "scripts": {
     "build": "vue-tsc --noEmit -p frontend/tsconfig.json && vite build --config frontend/vite.config.mjs",
-    "start": "node backend/server.mjs",
+    "start": "node backend/http/server.mjs",
     "test": "node --experimental-strip-types --test --test-reporter=dot",
-    "test:network": "cross-env REPOLINT_NETWORK_TEST=1 node --test backend/network.test.mjs"
+    "test:network": "cross-env REPOLINT_NETWORK_TEST=1 node --test backend/tests/e2e/network.test.mjs"
   },
   "engines": {
     "node": "^22.12.0 || >=24.0.0"
