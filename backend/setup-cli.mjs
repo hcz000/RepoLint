@@ -2,9 +2,9 @@ import { listFiles } from './repository-scan.mjs';
 import { normalizeRepositoryUrl } from './repository-adapters.mjs';
 import { repositoryError } from './repository-error.mjs';
 
-const usage = 'node setup-cli.mjs scan [--json] <https-url>\n' +
-  'node setup-cli.mjs scan [--json] --local <directory> --repository <https-url>\n' +
-  'node setup-cli.mjs compare [--json] --local <directory> --repository <https-url> --base <sha> --head <sha>';
+const usage = 'node backend/setup-cli.mjs scan [--json] <https-url>\n' +
+  'node backend/setup-cli.mjs scan [--json] --local <directory> --repository <https-url>\n' +
+  'node backend/setup-cli.mjs compare [--json] --local <directory> --repository <https-url> --base <sha> --head <sha>';
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 
 function parse(args) {

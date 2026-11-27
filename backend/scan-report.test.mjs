@@ -6,7 +6,7 @@ import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader, scanLimi
 import { buildReport, sourceLink } from './scan-report.mjs';
 import { repositoryError } from './repository-error.mjs';
 import { testFixtures } from './test-fixtures.mjs';
-import { displayReport, isScanReport, isSetupContract } from './scan-response.ts';
+import { displayReport, isScanReport, isSetupContract } from '../frontend/scan-response.ts';
 
 const commit = '0123456789abcdef0123456789abcdef01234567';
 const repository = 'https://github.com/example/fixture.git';

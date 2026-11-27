@@ -8,8 +8,9 @@ import { testFixtures } from './test-fixtures.mjs';
 
 const children = new Set();
 const fakeGit = fileURLToPath(new URL('./e2e-fake-git.mjs', import.meta.url));
+const server = fileURLToPath(new URL('./server.mjs', import.meta.url));
 const startServer = async (extra = {}) => {
-  const child = spawn(process.execPath, ['server.mjs'], {
+  const child = spawn(process.execPath, [server], {
     env: { ...process.env, PORT: '0', REPOLINT_GIT_COMMAND: process.execPath, REPOLINT_GIT_PREFIX: JSON.stringify([fakeGit]), ...extra },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

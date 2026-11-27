@@ -16,10 +16,9 @@ RepoLint 对公开 Git 仓库做只读静态检查，核对安装启动说明与
 
 ## 代码分层
 
-- **入口**：`server.mjs` 负责网页、HTTP 路由和错误响应；`setup-cli.mjs` 直接调用扫描服务，不依赖 HTTP。
-- **任务调度**：`scan-queue.mjs` 负责网页扫描的串行调度、重复请求合并、等待上限及断开清理，不依赖 HTTP 或 Git。
-- **扫描服务**：`repository-scan.mjs` 串联只读 Git 和报告生成；`repository-adapters.mjs` 处理托管平台差异，`scan-input.mjs` 负责受限读取，`scan-report.mjs` 负责静态规则、评分和证据。
-- **可选建议**：`ai-review.mjs` 使用已生成的静态报告，不参与扫描规则和 CI 判定。
+- **前端 `frontend/`**：Vue 首页和调试页、API 响应校验、Vite 与 TypeScript 配置。构建产物仍放在根目录的 `dist/`。
+- **后端 `backend/`**：HTTP 服务、Setup CLI、扫描队列、Git 平台适配、静态报告和 AI 建议。后端测试与模拟数据也放在这里。
+- **根目录**：统一管理 npm 命令和依赖锁文件；原有 `npm run build`、`npm start`、`npm test` 不变。
 
 ## 扫描加固计划
 
@@ -73,9 +72,9 @@ npm start
 以下命令只读取 Git 提交中的文件和元数据，不读取工作区改动，不运行仓库命令。公开扫描使用默认分支；本地比较要求两个完整提交 SHA 都已存在。`--repository` 是用于固定证据链接的公开项目地址，本地模式不连接该地址。
 
 ```sh
-node setup-cli.mjs scan --json <公开仓库-HTTPS-地址>
-node setup-cli.mjs scan --local . --repository <公开仓库-HTTPS-地址>
-node setup-cli.mjs compare --json --local . --repository <公开仓库-HTTPS-地址> --base <BASE-SHA> --head <HEAD-SHA>
+node backend/setup-cli.mjs scan --json <公开仓库-HTTPS-地址>
+node backend/setup-cli.mjs scan --local . --repository <公开仓库-HTTPS-地址>
+node backend/setup-cli.mjs compare --json --local . --repository <公开仓库-HTTPS-地址> --base <BASE-SHA> --head <HEAD-SHA>
 ```
 
 退出码：`0` 未发现需要阻断的问题（比较模式允许未变化的历史问题）；`1` 发现已确认的阻断或新增回归；`2` 覆盖不足，不能作出所需判断；`3` 输入、Git 或网络错误。比较两棵完整提交树，不把 README 证据行号变化误判为新问题。输出仍是预览，只覆盖能静态解析的契约。
@@ -96,7 +95,7 @@ node setup-cli.mjs compare --json --local . --repository <公开仓库-HTTPS-地
 
 ## 离线测试数据
 
-`test-fixtures.mjs` 将 `TEST_REPOS.md` 中的案例整理为合成 fixture。测试可用 `import { testFixtures } from './test-fixtures.mjs'` 导入；每条包含 `id`、分类、参考仓库、合成文件和预期结果。参考仓库只是出处，不会被自动克隆。文件默认提供文本 `content`；编码边界测试可直接提供 `bytes`，子模块只提供入口，体积和重定向等边界条件放在 `repository` 中。
+`backend/test-fixtures.mjs` 将 `TEST_REPOS.md` 中的案例整理为合成 fixture。每条包含 `id`、分类、参考仓库、合成文件和预期结果。参考仓库只是出处，不会被自动克隆。文件默认提供文本 `content`；编码边界测试可直接提供 `bytes`，子模块只提供入口，体积和重定向等边界条件放在 `repository` 中。
 
 运行 `npm test` 离线验收规则、证据链接、脱敏和读取预算。凭据、证书和连接串全部是不可用的合成值；重定向案例不改变当前拒绝重定向的行为。
 

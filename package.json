@@ -2,10 +2,10 @@
   "name": "repolint",
   "private": true,
   "scripts": {
-    "build": "vue-tsc --noEmit && vite build",
-    "start": "node server.mjs",
+    "build": "vue-tsc --noEmit -p frontend/tsconfig.json && vite build --config frontend/vite.config.mjs",
+    "start": "node backend/server.mjs",
     "test": "node --experimental-strip-types --test --test-reporter=dot",
-    "test:network": "cross-env REPOLINT_NETWORK_TEST=1 node --test network.test.mjs"
+    "test:network": "cross-env REPOLINT_NETWORK_TEST=1 node --test backend/network.test.mjs"
   },
   "engines": {
     "node": "^22.12.0 || >=24.0.0"

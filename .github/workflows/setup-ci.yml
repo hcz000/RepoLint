@@ -41,7 +41,7 @@ jobs:
           fi
           result="$RUNNER_TEMP/repolint-result.json"
           code=0
-          node setup-cli.mjs compare --json --local . --repository "$SOURCE_REPOSITORY" --base "$BASE_SHA" --head "$HEAD_SHA" > "$result" || code=$?
+          node backend/setup-cli.mjs compare --json --local . --repository "$SOURCE_REPOSITORY" --base "$BASE_SHA" --head "$HEAD_SHA" > "$result" || code=$?
           case "$code" in 0|1|2|3) ;; *) code=3 ;; esac
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           REPOLINT_RESULT="$result" node --input-type=module <<'JS'
