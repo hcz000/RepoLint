@@ -131,6 +131,7 @@ const server = createServer(async (request, response) => {
     }
     if (request.url === '/api/ai-review') {
       const result = await ai.review(input?.token);
+      if (result.retryAfter) response.setHeader('Retry-After', result.retryAfter);
       return json(response, result.status, result.body);
     }
     const url = repositoryUrl(input?.url);

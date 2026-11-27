@@ -87,6 +87,7 @@ export function createAiReview(env = process.env, fetcher = fetch) {
   const snapshots = new Map();
   let active = false;
   const failure = (status, code, error) => ({ status, body: { code, error } });
+  const throttled = (code, error) => ({ ...failure(429, code, error), retryAfter: '5' });
 
   function remember(report) {
     if (!ready || !report?.contract?.commit) return null;
@@ -106,7 +107,7 @@ export function createAiReview(env = process.env, fetcher = fetch) {
     const snapshot = snapshots.get(token);
     if (!snapshot || snapshot.expires <= Date.now()) return failure(410, 'AI_SNAPSHOT_EXPIRED', '扫描结果已过期，请重新扫描后再获取 AI 建议。');
     if (snapshot.result) return snapshot.result;
-    if (active) return failure(429, 'AI_BUSY', '已有 AI 复核正在进行，请稍后重试。');
+    if (active) return throttled('AI_BUSY', '已有 AI 复核正在进行，请稍后重试。');
     active = true;
     const signal = AbortSignal.timeout(timeout);
     try {
@@ -120,7 +121,7 @@ export function createAiReview(env = process.env, fetcher = fetch) {
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
         if (response.status === 401 || response.status === 403) return failure(502, 'AI_AUTH_FAILED', 'AI 服务拒绝授权，请检查 API Key、模型权限和地域。');
-        return response.status === 429 ? failure(429, 'AI_RATE_LIMITED', 'AI 服务限流，请稍后重试。') :
+        return response.status === 429 ? throttled('AI_RATE_LIMITED', 'AI 服务限流，请稍后重试。') :
           failure(502, 'AI_UPSTREAM_ERROR', `AI 服务返回 HTTP ${response.status}。`);
       }
       let ids;

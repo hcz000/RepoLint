@@ -78,6 +78,25 @@ test('rejects invalid configuration, remote IDs and oversized responses without 
     assert.equal((await ai.review('a'.repeat(36))).body.code, 'AI_SNAPSHOT_EXPIRED');
     const result = await ai.review(ai.remember(report));
     assert.equal(result.body.code, code);
+    assert.equal(result.retryAfter, code === 'AI_RATE_LIMITED' ? '5' : undefined);
     assert.equal(JSON.stringify(result).includes('provider-only text'), false);
   }
+});
+
+test('tells users when to retry a busy AI review without making another upstream call', async () => {
+  const upstream = Promise.withResolvers();
+  let calls = 0;
+  const ai = createAiReview(envFor('bailian'), () => {
+    calls++;
+    return upstream.promise;
+  });
+  const token = ai.remember(report);
+  const pending = ai.review(token);
+  const busy = await ai.review(token);
+  upstream.resolve(completion({ ids: [1] }));
+  assert.equal(busy.status, 429);
+  assert.equal(busy.body.code, 'AI_BUSY');
+  assert.equal(busy.retryAfter, '5');
+  assert.equal((await pending).status, 200);
+  assert.equal(calls, 1);
 });
