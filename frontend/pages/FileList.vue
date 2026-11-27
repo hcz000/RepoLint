@@ -314,39 +314,6 @@ async function requestAiReview() {
   </main>
 </template>
 
-<style>
-  :root {
-    font: 16px/1.55 system-ui, sans-serif;
-    color: #182821;
-    background: #eef1e4;
-    --pixel-ink: #182821;
-    --pixel-paper: #fcfdf6;
-    --pixel-accent: #c1f47b;
-    --pixel-dim: #455948;
-    --pixel-mono: ui-monospace, Consolas, monospace;
-  }
-  body { margin: 0; background-image: linear-gradient(#18282112 1px, transparent 1px), linear-gradient(90deg, #18282112 1px, transparent 1px); background-size: 20px 20px; }
-  .pixel-shell { box-sizing: border-box; display: grid; gap: 1.25rem; max-width: 72rem; margin: auto; padding: 1.5rem 1rem 3rem; }
-  .pixel-shell a { color: #264d36; text-underline-offset: .18em; }
-  .pixel-shell :focus-visible { outline: 3px solid #345dcc; outline-offset: 3px; }
-  .pixel-nav { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-  .pixel-brand { margin-right: auto; font: 900 1.05rem var(--pixel-mono); letter-spacing: .12em; }
-  .pixel-nav a { padding: .4rem .65rem; border: 2px solid var(--pixel-ink); background: var(--pixel-paper); text-decoration: none; font-weight: 700; }
-  .pixel-nav a[aria-current], .pixel-nav a:hover { background: var(--pixel-accent); }
-  .pixel-panel { min-width: 0; padding: clamp(1rem, 3vw, 1.6rem); border: 2px solid var(--pixel-ink); background: var(--pixel-paper); box-shadow: 4px 4px 0 var(--pixel-ink); overflow-wrap: anywhere; }
-  .pixel-kicker { margin: 0 0 .5rem; color: var(--pixel-dim); font: 800 .78rem/1.5 var(--pixel-mono); letter-spacing: .09em; }
-  .pixel-hero { background: var(--pixel-ink); color: var(--pixel-paper); }
-  .pixel-hero .pixel-kicker { color: var(--pixel-accent); }
-  .pixel-hero h1 { margin: 0; font-size: clamp(1.65rem, 5vw, 3rem); line-height: 1.2; }
-  .pixel-tags { display: flex; flex-wrap: wrap; gap: .45rem; }
-  .pixel-tags span { border: 1px solid #aabda1; padding: .2rem .5rem; font: .8rem/1.5 var(--pixel-mono); }
-  .pixel-status { margin: 0; padding: .65rem .8rem; border: 1px dashed var(--pixel-dim); background: #f1f5e8; overflow-wrap: anywhere; }
-  .pixel-shell input, .pixel-shell select, .pixel-shell button { box-sizing: border-box; border: 2px solid var(--pixel-ink); border-radius: 0; padding: .55rem .75rem; font: inherit; color: inherit; background: var(--pixel-paper); }
-  .pixel-shell button { color: var(--pixel-ink); background: var(--pixel-accent); font-weight: 750; cursor: pointer; }
-  .pixel-shell button:hover:not(:disabled) { box-shadow: 2px 2px 0 var(--pixel-ink); }
-  .pixel-shell button:disabled { background: #e3e9d9; cursor: default; color: var(--pixel-dim); }
-</style>
-
 <style scoped>
   label { display: block; font-weight: 600; margin-bottom: .5rem; }
   .controls { display: flex; gap: .5rem; flex-wrap: wrap; }
