@@ -1,4 +1,4 @@
-import { listFiles } from './server.mjs';
+import { listFiles } from './repository-scan.mjs';
 import { normalizeRepositoryUrl } from './repository-adapters.mjs';
 import { repositoryError } from './repository-error.mjs';
 

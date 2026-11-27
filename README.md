@@ -14,6 +14,13 @@ RepoLint 对公开 Git 仓库做只读静态检查，核对安装启动说明与
 
 首页优先展示安装与启动契约，并可导出同一份契约 JSON。文件清单和兼容评分仍可查看。`POST /api/files` 在请求 `report: true` 时附带 `report.contract`（`schemaVersion: "1-preview"`）：它记录基础候选、工作目录、目标和提交固定证据，并提取 Node/Python 清单中的简单版本声明、示例环境文件中的配置名（不含值），以及 npm/pnpm 工作区锁文件关联。`resolved` 只说明已解析的静态引用一致；`blocked` 表示明确矛盾；`unknown` 表示未读取或无法确认；多条候选不自动选定。预览不涵盖完整生态、外部服务或配置必填性，不作为 CI 拦截或自动执行的依据。
 
+## 代码分层
+
+- **入口**：`server.mjs` 负责网页、HTTP 路由和错误响应；`setup-cli.mjs` 直接调用扫描服务，不依赖 HTTP。
+- **任务调度**：`scan-queue.mjs` 负责网页扫描的串行调度、重复请求合并、等待上限及断开清理，不依赖 HTTP 或 Git。
+- **扫描服务**：`repository-scan.mjs` 串联只读 Git 和报告生成；`repository-adapters.mjs` 处理托管平台差异，`scan-input.mjs` 负责受限读取，`scan-report.mjs` 负责静态规则、评分和证据。
+- **可选建议**：`ai-review.mjs` 使用已生成的静态报告，不参与扫描规则和 CI 判定。
+
 ## 扫描加固计划
 
 编号对应原审计清单。P0 影响服务可用性、可能泄露敏感信息，或把未检查误报为已通过；P1 影响主要判断；P2 主要影响误报率。
