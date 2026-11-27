@@ -3,7 +3,20 @@ type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 
 export interface RepositoryFile { path: string; submodule: boolean }
 export interface DebugRepository { name: string; url: string }
-export interface ApiError { error?: string }
+export interface ApiError { error?: string; code?: string }
+
+export function scanFailureMessage(status: number, result: ApiError | null) {
+  if (result?.code === 'SCAN_IN_PROGRESS') return 'RepoLint 正忙，扫描队列或当前任务的等待名额已满。';
+  if (result?.code === 'REMOTE_RATE_LIMIT') return '仓库平台限流，请稍后重试。';
+  return typeof result?.error === 'string' && result.error ? `${result.error}（HTTP ${status}）` : `本地服务返回 HTTP ${status}，没有提供错误说明。`;
+}
+
+export function retryAfterDeadline(header: string | null, now = Date.now()) {
+  const value = header?.trim() ?? '';
+  const deadline = /^\d+$/.test(value) ? now + Number(value) * 1000 :
+    /^[A-Za-z]{3},?\s/.test(value) ? Date.parse(value) : NaN;
+  return Number.isSafeInteger(deadline) && deadline > now ? deadline : null;
+}
 
 interface Coverage { complete: number; partial: number; total: number }
 interface Category {

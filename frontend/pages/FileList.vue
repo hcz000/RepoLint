@@ -1,6 +1,6 @@
 <script setup lang='ts'>
-import { computed, ref } from 'vue';
-import { displayReport, isAiReview, isScanReport, isSetupContract, type AiReview, type RepositoryFile, type ScanReport, type ScanResponse } from '../api/scan-response';
+import { computed, onUnmounted, ref } from 'vue';
+import { displayReport, isAiReview, isScanReport, isSetupContract, retryAfterDeadline, scanFailureMessage, type AiReview, type RepositoryFile, type ScanReport, type ScanResponse } from '../api/scan-response';
 
 const url = ref('');
 const exampleUrl = 'https://github.com/octocat/Hello-World';
@@ -8,6 +8,9 @@ const status = ref('');
 const busy = ref(false);
 const attemptUrl = ref('');
 const scanFailed = ref(false);
+const retrySeconds = ref(0);
+const scanDisabled = computed(() => busy.value || retrySeconds.value > 0);
+let retryTimer: number | undefined;
 const scannedUrl = ref('');
 const commit = ref<string | null>(null);
 const files = ref<RepositoryFile[]>([]);
@@ -73,13 +76,25 @@ function findingLabel(id: string) {
 }
 
 function scanRepository(repository: string) {
-  if (busy.value) return;
+  if (scanDisabled.value) return;
   url.value = repository;
   return lookup();
 }
 
+function waitToRetry(deadline: number) {
+  window.clearInterval(retryTimer);
+  const update = () => {
+    retrySeconds.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    if (!retrySeconds.value) window.clearInterval(retryTimer);
+  };
+  update();
+  if (retrySeconds.value) retryTimer = window.setInterval(update, 250);
+}
+
+onUnmounted(() => window.clearInterval(retryTimer));
+
 async function lookup() {
-  if (busy.value) return;
+  if (scanDisabled.value) return;
   const repository = url.value.trim();
   attemptUrl.value = repository;
   scanFailed.value = false;
@@ -90,10 +105,12 @@ async function lookup() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: repository, report: true, aiSnapshot: true }),
     });
+    const deadline = retryAfterDeadline(response.headers.get('Retry-After'));
     const result: ScanResponse | null = await response.json().catch(() => null);
     if (!response.ok) {
       scanFailed.value = true;
-      status.value = result?.error ? `${result.error}（HTTP ${response.status}）` : `本地服务返回 HTTP ${response.status}，没有提供错误说明。`;
+      status.value = scanFailureMessage(response.status, result);
+      if (deadline !== null) waitToRetry(deadline);
       return;
     }
     if (!Array.isArray(result?.files) || (result.commit !== null && typeof result.commit !== 'string')) {
@@ -169,20 +186,21 @@ async function requestAiReview() {
       <label for='url'>公开仓库 HTTPS 链接</label>
       <div class='controls'>
         <input id='url' v-model.trim='url' type='url' required maxlength='2048' :disabled='busy' placeholder='https://github.com/owner/repo'>
-        <button type='submit' :disabled='busy'>{{ busy ? '扫描中…' : '扫描仓库' }}</button>
-        <button type='button' :disabled='busy' @click='scanRepository(exampleUrl)'>试用示例仓库</button>
+        <button type='submit' :disabled='scanDisabled'>{{ busy ? '扫描中…' : '扫描仓库' }}</button>
+        <button type='button' :disabled='scanDisabled' @click='scanRepository(exampleUrl)'>试用示例仓库</button>
       </div>
     </form>
     <p id='status' class='pixel-status' role='status'>{{ status || '等待仓库链接。' }}</p>
     <div v-if='scanFailed' class='pixel-panel'>
       <p>未能完成检查：<code>{{ attemptUrl }}</code></p>
-      <button type='button' @click='scanRepository(attemptUrl)'>重试该仓库</button>
+      <p v-if='retrySeconds'>{{ retrySeconds }} 秒后可手动重试。</p>
+      <button type='button' :disabled='scanDisabled' @click='scanRepository(attemptUrl)'>重试该仓库</button>
     </div>
     <section v-if='report' class='pixel-panel' aria-labelledby='overview-title'>
       <p class='pixel-kicker'>03 / SCAN SUMMARY</p>
       <h2 id='overview-title'>接入就绪度</h2>
       <p v-if='busy || scanFailed' class='pixel-status'>以下为上次成功的报告，不是本次扫描结果。</p>
-      <p><code>{{ contract?.repository ?? scannedUrl }}</code> · 提交 <code>{{ commit ?? '无提交' }}</code></p>
+      <p><code>{{ contract?.repository ?? scannedUrl }}</code> · {{ busy || scanFailed ? '旧提交（commit）' : '提交' }} <code>{{ commit ?? '无提交' }}</code></p>
       <p class='score-value' :class='{ pending: report.score === null }'>{{ report.score === null ? '覆盖不足，暂不评分' : report.score + ' / ' + report.maxScore }}</p>
       <p>这是静态检查结果，不代表项目已验证可运行。<a href='#score-details' @click='scoreDetails && (scoreDetails.open = true)'>查看评分与扣分明细</a></p>
       <ul class='category-grid overview-categories'>

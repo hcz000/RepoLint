@@ -6,7 +6,7 @@ import { collectScanInput, gitBatchReader, gitScanLimits, remoteReader, scanLimi
 import { buildReport, sourceLink } from '../../scan/scan-report.mjs';
 import { repositoryError } from '../../repository/repository-error.mjs';
 import { testFixtures } from '../fixtures/test-fixtures.mjs';
-import { displayReport, isScanReport, isSetupContract } from '../../../frontend/api/scan-response.ts';
+import { displayReport, isScanReport, isSetupContract, retryAfterDeadline, scanFailureMessage } from '../../../frontend/api/scan-response.ts';
 
 const commit = '0123456789abcdef0123456789abcdef01234567';
 const repository = 'https://github.com/example/fixture.git';
@@ -19,6 +19,22 @@ const read = async (file, { cap, consume }) => {
 };
 const scan = async (files, limits) => buildReport(files, await collectScanInput(files, read, limits), options);
 const codes = result => [...result.findings, ...result.limitations].map(item => item.code);
+
+test('scan failure messages distinguish the local queue from upstream throttling', () => {
+  assert.match(scanFailureMessage(429, { code: 'SCAN_IN_PROGRESS' }), /^RepoLint 正忙/);
+  assert.match(scanFailureMessage(429, { code: 'REMOTE_RATE_LIMIT' }), /^仓库平台限流/);
+  assert.equal(scanFailureMessage(404, { error: '仓库不存在' }), '仓库不存在（HTTP 404）');
+  assert.match(scanFailureMessage(429, null), /HTTP 429/);
+});
+
+test('scan retry delay accepts seconds and dates without guessing when the header is absent or invalid', () => {
+  const now = Date.UTC(2026, 10, 28, 0, 0, 0);
+  assert.equal(retryAfterDeadline(' 5 ', now), now + 5000);
+  assert.equal(retryAfterDeadline(new Date(now + 12_000).toUTCString(), now), now + 12_000);
+  for (const value of [null, '', '0', '-1', '1.5', 'invalid', new Date(now - 1000).toUTCString()]) {
+    assert.equal(retryAfterDeadline(value, now), null);
+  }
+});
 
 test('CSS class and animation identifiers are not credentials, but adjacent credential values still count', async () => {
   const value = ['sk', '0123456789abcdef0123456789abcdef'].join('-');
