@@ -1,6 +1,7 @@
 import { adapterForRepository } from './repository-adapters.mjs';
+import { priority } from './scan-input.mjs';
 
-const version = '1.0.0';
+const version = '2.0.0';
 const categories = [
   ['documentation', '接手资料完整度', 40], ['windows', 'Windows 兼容性', 15],
   ['paths', '硬编码路径', 15], ['secrets', '凭据风险', 30],
@@ -11,14 +12,14 @@ const manifestName = /^(?:package\.json|pyproject\.toml|requirements[^/]*\.txt|s
 const lockName = /^(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|cargo\.lock|go\.sum|poetry\.lock|pipfile\.lock|uv\.lock|gemfile\.lock|composer\.lock|packages\.lock\.json)$/i;
 const windowsScript = /\.(?:bat|cmd|ps1|vbs)$/i;
 const testPath = /(?:^|[/.])(?:tests?|testdata|testutils|testcerts|fixtures?|spec|e2e)(?:[/.]|$)/i;
-const placeholder = /(?:^|[-_])(?:example|sample|fake|fixture|test[_-]?only|replace[_ -]?me|your[_ -]|placeholder)(?:$|[-_])|^x+$/i;
+const placeholder = /^(?:fake(?:[_-]|test|$)|example(?:[_-]|$)|sample(?:[_-]|$)|fixture(?:[_-]|$)|test[_-]?only(?:[_-]|$)|replace[_-]?me(?:[_-]|$)|your[_-]|placeholder(?:[_-]|$)|x+$)/i;
 const pathLiteral = /(?:[A-Za-z]:[\\/]+[^\s'"`<>|;,]+|\/(?:Users|home|private\/var|opt|srv)\/[^\s'"`<>|;,]+|["'`]\/(?!\/|api\/|v\d\/)[^\s'"`<>|;,]+["'`])/i;
 const genericPath = /^["'`]\/(?:usr|etc|tmp|var|dev|proc|sys|bin|sbin|api)(?:\/|["'`])/i;
 const base = path => path.split('/').at(-1);
 
-function secretSignals(line) {
+function secretSignals(line, nextLine) {
   const signals = [];
-  if (/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(line)) signals.push(['KEY', false]);
+  if (/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(line)) signals.push(['KEY', /^FAKE_TEST_ONLY_NOT_A_VALID_PRIVATE_KEY$/.test(nextLine?.trim() ?? '')]);
   if (/-----BEGIN CERTIFICATE-----/.test(line)) signals.push(['CERT', false]);
   for (const [kind, pattern] of [
     ['TOKEN', /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:AKIA|AKID)[A-Z0-9]{12,}|xox[baprs]-[A-Za-z0-9_-]{12,})\b/g],
@@ -27,7 +28,7 @@ function secretSignals(line) {
     ['ASSIGNMENT', /\b(?:[\w-]{0,80}(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password))["']?\s*[:=]\s*["']?([A-Za-z0-9_~.+/-]{12,})/gi],
   ]) {
     const matches = [...line.matchAll(pattern)];
-    if (matches.length) signals.push([kind, matches.every(match => placeholder.test(match[1] ?? match[0]))]);
+    if (matches.length) signals.push([kind, matches.every(match => placeholder.test((match[1] ?? match[0]).replace(/^(?:sk-|AKI[AD]|xox[baprs]-(?:0+-)*)/i, '')))]);
   }
   return signals;
 }
@@ -163,9 +164,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
   }
   for (const [path, lines] of documents) {
     const test = testPath.test(path);
-    const dataFile = /(?:^|\/)(?:data|locales?|i18n)(?:\/|$)/i.test(path);
     const parser = /(?:^|\/)(?:paths\.rs|clipboard_paste\.rs|homedir\.go)$/.test(path);
-    const rules = /(?:^|\/)(?:rules\/|[^/]*leak_detector\.)/i.test(path);
     const doc = /\.(?:md|rst|adoc)$/i.test(path);
     const sandbox = /sandbox.*(?:profile|allowlist)/i.test(path);
     lines.forEach((line, index) => {
@@ -181,18 +180,17 @@ export function buildReport(entries, input, { repository = null, commit = null }
           '优先使用仓库相对路径、运行环境提供的目录或可配置参数。', path, index + 1);
       }
       if (windowsScript.test(path) && /%~dp0/i.test(line)) report('paths', 'PATH-BATCH-RELATIVE', 'info', 0, '批处理脚本使用脚本目录作为相对锚点，并非硬编码个人路径。', '确认跨平台入口有等效的定位方式。', path, index + 1);
-      if (dataFile || (rules && /pattern|regex|regexp/i.test(line))) return;
-      const signals = secretSignals(line);
+      const signals = secretSignals(line, lines[index + 1]);
       if (!signals.length) return;
       const key = signals.some(([kind]) => kind === 'KEY');
       const cert = !key && signals.every(([kind]) => kind === 'CERT');
       const connection = signals.some(([kind]) => kind === 'CONNECTION');
       const example = signals.every(([, sample]) => sample);
-      const contextOnly = test || cert || (example && !connection);
-      report('secrets', cert ? 'SEC-CERT' : test ? 'SEC-TEST' : contextOnly ? 'SEC-EXAMPLE' : connection ? 'SEC-CONNECTION' : key ? 'SEC-KEY' : 'SEC-TOKEN',
-        cert || (example && !connection) ? 'info' : test ? 'low' : connection || key ? 'critical' : 'high',
-        cert || (example && !connection) ? 0 : test ? 3 : connection || key ? 30 : 20,
-        cert ? '发现证书标记；证书本身不等同于私钥。' : test ? '测试文件包含疑似凭据或测试私钥。' : example && !connection ? '发现疑似示例占位符，未验证其有效性。' : connection ? '发现包含内嵌凭据的连接串，内容已隐藏。' : key ? '发现私钥标记，内容已隐藏。' : '发现疑似令牌或凭据，内容已隐藏。',
+      const contextOnly = cert || example;
+      report('secrets', cert ? 'SEC-CERT' : example ? (test ? 'SEC-TEST' : 'SEC-EXAMPLE') : connection ? 'SEC-CONNECTION' : key ? 'SEC-KEY' : 'SEC-TOKEN',
+        contextOnly ? 'info' : connection || key ? 'critical' : 'high',
+        contextOnly ? 0 : connection || key ? 30 : 20,
+        cert ? '发现证书标记；证书本身不等同于私钥。' : example ? '发现有明确占位符特征的凭据样本，未验证其有效性。' : connection ? '发现包含内嵌凭据的连接串，内容已隐藏。' : key ? '发现私钥标记，内容已隐藏。' : '发现疑似令牌或凭据，内容已隐藏。',
         contextOnly ? '确认这是专用合成样本，不要复制生产凭据。' : '从仓库移除敏感值并改用受控注入；若确认真实泄漏，请由持有者轮换。', path, index + 1);
     });
   }
@@ -204,12 +202,24 @@ export function buildReport(entries, input, { repository = null, commit = null }
       category.score -= deduction.points;
     }
   }
-  const total = scores.reduce((sum, item) => sum + item.score, 0);
   const unlocated = limitations.length;
   const excluded = new Set(skipped.map(item => item.path));
+  for (const category of scores) {
+    const relevant = entries.filter(({ path }) => category.id === 'documentation'
+      ? priority(path) === 0 || priority(path) === 2
+      : category.id === 'windows' ? windowsScript.test(path) || /^\.github\/workflows\//i.test(path) || priority(path) === 0 || priority(path) === 2
+        : true);
+    const complete = relevant.filter(({ path }) => documents.has(path) && !excluded.has(path)).length;
+    const partial = relevant.filter(({ path }) => documents.has(path) && excluded.has(path)).length;
+    const state = !commit ? 'insufficient' : complete === relevant.length ? 'checked' : complete || partial ? 'partial' : 'insufficient';
+    category.coverage = { state, complete, partial, total: relevant.length };
+    if (state !== 'checked') category.score = null;
+  }
+  const provisional = scores.some(item => item.score === null);
+  const total = provisional ? null : scores.reduce((sum, item) => sum + item.score, 0);
   return {
-    version, commit, treeUrl, score: total, maxScore: 100, provisional: skipped.length > 0 || !commit,
-    scoring: '各项从满分起算；同一规则最多扣一次，各项最低 0 分。存在未覆盖内容时，暂定分只反映已知证据；继续检查可能发现更多扣分项。',
+    version, commit, treeUrl, score: total, maxScore: 100, provisional,
+    scoring: '各项从满分起算；同一规则最多扣一次，各项最低 0 分。覆盖不足时不出正式分数，只列已确认的扣分及证据。静态检查不代表已验证项目能运行。',
     categories: scores, findings: findings.sort((left, right) => severityOrder.indexOf(left.severity) - severityOrder.indexOf(right.severity)), limitations,
     omittedFindings: [...counts].filter(([, count]) => count > 20).map(([code, count]) => ({ code, count: count - 20 })),
     coverage: { total: entries.length, complete: [...documents.keys()].filter(path => !excluded.has(path)).length, partial: skipped.filter(item => item.reason === 'long-line').length,

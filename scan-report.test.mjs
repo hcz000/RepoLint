@@ -56,7 +56,7 @@ const checks = {
   'locale-data': { noSecrets: true },
   'synthetic-token-in-tests': { has: ['SEC-TEST'] },
   'test-certificate-and-key': { has: ['SEC-CERT', 'SEC-TEST'] },
-  'connection-string-in-script': { has: ['SEC-CONNECTION'], lacks: ['PATH-HARDCODED'] },
+  'connection-string-in-script': { has: ['SEC-EXAMPLE'], lacks: ['PATH-HARDCODED'] },
   'connection-string-in-tests': { has: ['SEC-TEST'], lacks: ['SEC-CONNECTION'] },
   'sdk-credential-fields': { noSecrets: true },
   'github-actions-secret-reference': { noSecrets: true },
@@ -134,15 +134,46 @@ test('credential samples are never present in serialized reports and repeated fi
   assert.deepEqual(report.omittedFindings, [{ code: 'PATH-BATCH-RELATIVE', count: repeated.expected.additionalCount }]);
 });
 
+test('credential detection does not trust the data, rule or test directory name', async () => {
+  const value = 'sk-' + 'P4U7W9D3Q6H2J8R5V1Z0';
+  const result = await scan(['data/config.json', 'tests/fixture.js', 'rules/example.js'].map(path => ({ path, content: `const pattern = "${value}";` })));
+  const findings = result.findings.filter(item => item.code === 'SEC-TOKEN');
+  assert.equal(findings.length, 3);
+  assert.ok(findings.every(item => item.severity === 'high' && item.location.url.endsWith('#L1')));
+  assert.ok(!JSON.stringify(result).includes(value));
+});
+
 test('size, aggregate budget, count, binary and timeout omissions are provisional', async () => {
   const large = fixtures.get('large-lockfile');
   const result = await scan([...large.files, { path: 'image.png' }, { path: 'src/app.js', content: '1234' }], { ...scanLimits, fileBytes: 20, totalBytes: 21 });
   assert.equal(result.provisional, true);
+  assert.equal(result.score, null);
+  assert.ok(result.categories.every(category => category.coverage.state !== 'checked' || category.score !== null));
   const reasons = result.coverage.skipped.map(item => item.reason);
-  assert.ok(reasons.includes('size') && reasons.includes('budget') && reasons.includes('binary'));
+  assert.ok(reasons.includes('size') && reasons.includes('binary'));
+  assert.equal((await scan(large.files, { ...scanLimits, totalBytes: 20 })).coverage.skipped[0].reason, 'budget');
   assert.equal((await scan(large.files, { ...scanLimits, files: 0 })).coverage.skipped[0].reason, 'count');
   assert.equal((await scan(large.files, { ...scanLimits, milliseconds: 0 })).coverage.skipped[0].reason, 'time');
   assert.equal((await collectScanInput(large.files, async () => { throw new Error('internal details'); })).skipped[0].reason, 'unavailable');
+});
+
+test('manifest and dotenv crowds cannot spend the startup or source budgets', async () => {
+  const files = [
+    ...fixtures.get('npm-script-matches-readme').files,
+    ...fixtures.get('cmd-only-entry').files.filter(file => /\.cmd$/.test(file.path)),
+    ...fixtures.get('tracked-dotenv').files,
+    ...Array.from({ length: 40 }, (_, index) => ({ path: `nested/${index}/.env`, content: 'FIXTURE=synthetic' })),
+    ...Array.from({ length: 40 }, (_, index) => ({ path: `nested/${index}/package.json`, content: '{}' })),
+  ];
+  const input = await collectScanInput(files, read, { ...scanLimits, files: 12, totalBytes: 1_024 });
+  assert.ok(['README.md', 'package.json', 'app.js', '.env'].every(path => input.documents.has(path)));
+  assert.ok([...input.documents.keys()].some(path => path.endsWith('.cmd')));
+  assert.ok(input.skipped.some(item => item.reason === 'count'));
+  const result = buildReport(files, input, options);
+  assert.equal(result.score, null);
+  assert.equal(result.categories.find(item => item.id === 'secrets').coverage.state, 'partial');
+  const none = await scan(files, { ...scanLimits, files: 0 });
+  assert.equal(none.categories.find(item => item.id === 'secrets').coverage.state, 'insufficient');
 });
 
 test('remote adapter reads by commit and verifies the exact Git blob without network', async () => {

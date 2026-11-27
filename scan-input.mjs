@@ -7,9 +7,9 @@ const binary = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|jar|wasm|exe|dll|woff2?|t
 const basename = path => path.split('/').at(-1);
 
 export function priority(path) {
-  if (/^\.env(?:\.|$)/i.test(basename(path))) return 0;
-  if (/^(?:readme(?:\.[^.]+)?|package\.json|pyproject\.toml|requirements[^/]*\.txt|setup\.(?:py|cfg)|makefile|dockerfile|compose\.ya?ml|cargo\.toml|go\.mod|pom\.xml|gemfile)$/i.test(basename(path))) return 1;
-  if (/\.(?:bat|cmd|ps1|vbs|sh|pem|key)$/i.test(path)) return 2;
+  if (/^(?:readme(?:\.[^.]+)?|package\.json|pyproject\.toml|requirements[^/]*\.txt|setup\.(?:py|cfg)|pipfile|cargo\.toml|go\.mod|pom\.xml|gemfile|composer\.json|build\.gradle(?:\.kts)?|[^/]+\.csproj|pnpm-workspace\.yaml)$/i.test(basename(path))) return 0;
+  if (/^\.env(?:\.|$)|\.(?:pem|key|pfx|p12)$|^id_(?:rsa|dsa|ecdsa|ed25519)$/i.test(basename(path))) return 1;
+  if (/\.(?:bat|cmd|ps1|vbs|sh)$/i.test(path) || /^(?:makefile|dockerfile|compose\.ya?ml|\.gitattributes)$/i.test(basename(path))) return 2;
   return 3;
 }
 
@@ -65,37 +65,53 @@ export function remoteReader(repository, commit, fetchFile = fetch) {
 
 export async function collectScanInput(entries, read, limits = scanLimits, scanDeadline = Infinity) {
   const milliseconds = Math.max(0, Math.min(limits.milliseconds, Math.floor(scanDeadline - performance.now())));
-  const signal = AbortSignal.timeout(milliseconds);
   const deadline = performance.now() + milliseconds;
   const documents = new Map();
   const skipped = [];
   let bytes = 0;
   let attempts = 0;
-  const ordered = [...entries].sort((left, right) => priority(left.path) - priority(right.path) || (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+  const groups = [[], [], [], []];
+  const ordered = [...entries].sort((left, right) => Number(left.path.includes('/')) - Number(right.path.includes('/')) || (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
   for (const entry of ordered) {
+    const reason = entry.submodule ? 'submodule' : entry.mode === '120000' ? 'symlink' : generated.test(entry.path) ? 'generated' : binary.test(entry.path) ? 'binary' : null;
+    if (reason) skipped.push({ path: entry.path, reason });
+    else groups[priority(entry.path)].push(entry);
+  }
+  const populated = groups.filter(group => group.length);
+  for (const [index, group] of populated.entries()) {
+    const laterGroups = populated.length - index - 1;
+    const attemptLimit = limits.files - laterGroups * Math.floor(limits.files / populated.length);
+    const byteLimit = limits.totalBytes - laterGroups * Math.floor(limits.totalBytes / populated.length);
+    const groupDeadline = deadline - laterGroups * Math.floor(milliseconds / populated.length);
+    for (const entry of group) {
+      await inspect(entry, attemptLimit, byteLimit, groupDeadline);
+    }
+  }
+  return { documents, skipped, bytes, limits };
+
+  async function inspect(entry, attemptLimit, byteLimit, groupDeadline) {
     const skip = reason => skipped.push({ path: entry.path, reason });
-    if (entry.submodule || entry.mode === '120000') { skip(entry.submodule ? 'submodule' : 'symlink'); continue; }
-    if (generated.test(entry.path)) { skip('generated'); continue; }
-    if (binary.test(entry.path)) { skip('binary'); continue; }
-    if (signal.aborted || performance.now() >= deadline) { skip('time'); continue; }
-    if (attempts >= limits.files) { skip('count'); continue; }
-    const remaining = limits.totalBytes - bytes;
-    if (remaining <= 0) { skip('budget'); continue; }
+    const time = Math.floor(groupDeadline - performance.now());
+    if (time <= 0) return skip('time');
+    if (attempts >= attemptLimit) return skip('count');
+    const remaining = byteLimit - bytes;
+    if (remaining <= 0) return skip('budget');
     const cap = Math.min(remaining, limits.fileBytes);
+    const signal = AbortSignal.timeout(time);
     attempts++;
     try {
-      const result = await read(entry, { cap, signal, consume: size => { bytes = Math.min(limits.totalBytes, bytes + size); } });
-      if (result.reason) { skip(result.reason === 'size' && cap < limits.fileBytes ? 'budget' : result.reason); continue; }
+      const result = await read(entry, { cap, signal, consume: size => { bytes = Math.min(byteLimit, bytes + size); } });
+      if (result.reason) return skip(result.reason === 'size' && cap < limits.fileBytes ? 'budget' : result.reason);
       const data = result.bytes;
-      if (data.includes(0)) { skip('binary'); continue; }
+      if (data.includes(0)) return skip('binary');
       let content;
       try { content = new TextDecoder('utf-8', { fatal: true }).decode(data); }
       catch {
-        if (!/\.(?:bat|cmd)$/i.test(entry.path)) { skip('encoding'); continue; }
+        if (!/\.(?:bat|cmd)$/i.test(entry.path)) return skip('encoding');
         try { content = new TextDecoder('gbk', { fatal: true }).decode(data); }
-        catch { skip('encoding'); continue; }
+        catch { return skip('encoding'); }
       }
-      if (/[\x01-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(content)) { skip('binary'); continue; }
+      if (/[\x01-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(content)) return skip('binary');
       const lines = content ? content.split(/\r\n|\n|\r/) : [];
       if (lines.at(-1) === '') lines.pop();
       if (lines.some(line => line.length > limits.lineLength)) skip('long-line');
@@ -104,5 +120,4 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
       skip(signal.aborted ? 'time' : 'unavailable');
     }
   }
-  return { documents, skipped, bytes, limits };
 }

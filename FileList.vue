@@ -13,6 +13,7 @@ const visibleFiles = computed(() => files.value.slice(page.value * pageSize, (pa
 const skippedLimit = ref(pageSize);
 const report = ref(null);
 const severityLabels = { critical: '严重', high: '高', medium: '中', low: '低', info: '提示' };
+const coverageLabels = { checked: '已检查', partial: '部分检查', insufficient: '证据不足' };
 const skipLabels = { binary: '二进制', submodule: '子模块', symlink: '符号链接', generated: '生成或第三方产物', time: '超时', count: '文件数超限', budget: '总读取量超限', size: '单文件过大', encoding: '编码不支持', integrity: '内容与提交不一致', unavailable: '读取失败', 'long-line': '超长行（仅跳过这些行）' };
 
 function evidence(id) {
@@ -68,7 +69,7 @@ async function lookup() {
     </form>
     <p id='status' role='status'>{{ status }}</p>
     <section v-if='report' aria-labelledby='score-title'>
-      <h2 id='score-title'>接入就绪度：{{ report.score }} / {{ report.maxScore }} <small v-if='report.provisional'>暂定</small></h2>
+      <h2 id='score-title'>接入就绪度：{{ report.score === null ? '覆盖不足，暂不评分' : `${report.score} / ${report.maxScore}` }}</h2>
       <p>规则版本 {{ report.version }}。{{ report.scoring }}</p>
       <p>完整检查 {{ report.coverage.complete }} / {{ report.coverage.total }} 项，部分检查 {{ report.coverage.partial }} 项。</p>
       <details v-if='report.coverage.skipped.length'>
@@ -77,7 +78,11 @@ async function lookup() {
         <button v-if='skippedLimit < report.coverage.skipped.length' @click='skippedLimit += pageSize'>再显示 {{ pageSize }} 项</button>
       </details>
       <details v-for='category in report.categories' :key='category.id'>
-        <summary>{{ category.label }}：{{ category.score }} / {{ category.weight }} <meter :value='category.score' :max='category.weight' :aria-label='category.label'></meter></summary>
+        <summary>
+          {{ category.label }}（{{ category.weight }} 分）：{{ coverageLabels[category.coverage.state] }}
+          <template v-if='category.score !== null'>{{ category.score }} / {{ category.weight }} <meter :value='category.score' :max='category.weight' :aria-label='category.label'></meter></template>
+        </summary>
+        <p>完整检查 {{ category.coverage.complete }} / {{ category.coverage.total }} 项，部分检查 {{ category.coverage.partial }} 项。</p>
         <ul v-if='category.deductions.length'>
           <li v-for='deduction in category.deductions' :key='deduction.code'>
             规则扣 {{ deduction.rulePoints }} 分，实际扣 {{ deduction.points }} 分：{{ deduction.reason }}

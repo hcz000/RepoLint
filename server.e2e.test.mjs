@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { test, afterEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { testFixtures } from './test-fixtures.mjs';
 
 const children = new Set();
 const fakeGit = fileURLToPath(new URL('./e2e-fake-git.mjs', import.meta.url));
@@ -15,8 +16,8 @@ const startServer = async (extra = {}) => {
   const [line] = await once(child.stdout, 'data');
   return { child, base: line.toString().trim().split(' ').at(-1) };
 };
-const jsonRequest = (base, url) => fetch(`${base}/api/files`, {
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
+const jsonRequest = (base, url, report = false) => fetch(`${base}/api/files`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, report }),
 });
 
 afterEach(() => {
@@ -94,8 +95,18 @@ test('accepts Gitee repository links through the file list API', async () => {
 });
 
 test('does not leak raw file content in the report-shaped response path', async () => {
-  const { base } = await startServer();
-  const response = await jsonRequest(base, 'https://github.com/example/fixture');
+  const { files } = testFixtures.find(item => item.id === 'tracked-dotenv');
+  const preload = `const files = ${JSON.stringify(files)};
+    globalThis.fetch = async url => {
+      const file = files.find(item => new URL(url).pathname.endsWith('/' + item.path));
+      return file ? new Response(file.content) : new Response(null, { status: 404 });
+    };`;
+  const { base } = await startServer({ REPOLINT_TEST_REPORT: '1', NODE_OPTIONS: `--import=data:text/javascript;base64,${Buffer.from(preload).toString('base64')}` });
+  const response = await jsonRequest(base, 'https://github.com/example/fixture', true);
+  assert.equal(response.status, 200);
   const body = await response.text();
-  assert.doesNotMatch(body, /FAKE|PRIVATE KEY|password|token/i);
+  assert.doesNotMatch(body, /FAKE|PRIVATE KEY|OPENAI_API_KEY|mysql:\/\//i);
+  const report = JSON.parse(body).report;
+  assert.equal(report.coverage.complete, files.length);
+  assert.match(report.findings.find(item => item.code === 'SEC-DOTENV').location.url, /0123456789abcdef0123456789abcdef01234567\/\.env#L1$/);
 });
