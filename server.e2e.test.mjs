@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { setTimeout } from 'node:timers/promises';
 import { test, afterEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { testFixtures } from './test-fixtures.mjs';
@@ -23,6 +24,34 @@ const jsonRequest = (base, url, report = false) => fetch(`${base}/api/files`, {
 afterEach(() => {
   for (const child of children) child.kill();
   children.clear();
+});
+
+test('a scan timeout does not block queued requests', async () => {
+  const { base } = await startServer({ REPOLINT_SCAN_TIMEOUT_MS: '2500' });
+  const submit = (name, signal) => fetch(new URL('/api/files', base), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: new URL(name, 'https:' + '//github.com/example/').href }), signal,
+  });
+  const slow = submit('slow');
+  await setTimeout(100);
+  const controller = new AbortController();
+  const abandoned = assert.rejects(submit('abandoned', controller.signal), { name: 'AbortError' });
+  const queued = ['first', 'second', 'third'].map(name => submit(name));
+  await setTimeout(100);
+  assert.equal((await submit('full')).status, 429);
+  controller.abort();
+  await abandoned;
+  let replacement;
+  for (let retry = 0; retry < 10; retry++) {
+    replacement = await submit('replacement');
+    if (replacement.status !== 429) break;
+    await setTimeout(20);
+  }
+  assert.equal(replacement.status, 200);
+  const response = await slow;
+  assert.equal(response.status, 504);
+  assert.equal((await response.json()).code, 'READ_TIMEOUT');
+  assert.deepEqual((await Promise.all(queued)).map(item => item.status), [200, 200, 200]);
 });
 
 test('serves both Vue pages and keeps server files private', async () => {

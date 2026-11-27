@@ -23,7 +23,8 @@ const maxSubscribers = 16;
 const treeBytes = 4 * 1024 * 1024;
 const treeEntries = 12_000;
 const packBytes = 128 * 1024 * 1024;
-const scanMilliseconds = 45_000;
+const configuredTimeout = Number(process.env.REPOLINT_SCAN_TIMEOUT_MS);
+const scanMilliseconds = Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 45_000 ? configuredTimeout : 45_000;
 
 function repositoryUrl(input) {
   return normalizeRepositoryUrl(input)?.repository ?? null;
@@ -161,8 +162,13 @@ async function listFiles(url, includeReport) {
 }
 
 function json(response, status, result) {
+  return jsonBody(response, status, JSON.stringify(result));
+}
+
+function jsonBody(response, status, body) {
+  if (response.destroyed) return;
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify(result));
+  response.end(body);
 }
 
 function scanBusy(response) {
@@ -176,10 +182,18 @@ function scanBusy(response) {
 function startNextScan() {
   const job = waitingScans.shift();
   if (!job) return;
-  listFiles(job.url, job.includeReport).then(job.resolve, job.reject).finally(() => {
+  function finish(result) {
     activeScans.delete(job.key);
+    for (const complete of job.subscribers) complete(result);
     startNextScan();
-  });
+  }
+  listFiles(job.url, job.includeReport).then(result => JSON.stringify(result)).then(
+    body => finish({ status: 200, body }),
+    error => {
+      const { status, body } = repositoryError(error);
+      finish({ status, body: JSON.stringify(body) });
+    },
+  );
 }
 
 async function serveFrontend(response, path, contentType) {
@@ -247,17 +261,30 @@ const server = createServer(async (request, response) => {
     let job = activeScans.get(key);
     if (!job) {
       if (waitingScans.length >= maxQueued) return scanBusy(response);
-      job = { key, url, includeReport: input.report === true, subscribers: 0, ...Promise.withResolvers() };
+      job = { key, url, includeReport: input.report === true, subscribers: new Set() };
       activeScans.set(key, job);
       waitingScans.push(job);
       if (activeScans.size === 1) startNextScan();
     }
-    if (job.subscribers >= maxSubscribers) return scanBusy(response);
-    job.subscribers++;
+    if (job.subscribers.size >= maxSubscribers) return scanBusy(response);
+    const completion = Promise.withResolvers();
+    job.subscribers.add(completion.resolve);
+    function disconnect() { completion.resolve(null); }
+    response.once('close', disconnect);
+    if (response.destroyed) disconnect();
     try {
-      return json(response, 200, await job.promise);
+      const result = await completion.promise;
+      if (result) return jsonBody(response, result.status, result.body);
     } finally {
-      job.subscribers--;
+      response.off('close', disconnect);
+      job.subscribers.delete(completion.resolve);
+      if (job.subscribers.size === 0) {
+        const index = waitingScans.indexOf(job);
+        if (index >= 0) {
+          waitingScans.splice(index, 1);
+          activeScans.delete(key);
+        }
+      }
     }
   } catch (error) {
     const { status, body } = repositoryError(error);

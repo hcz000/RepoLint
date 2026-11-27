@@ -16,6 +16,7 @@ const files = [
 if (args.includes('clone')) {
   const destination = args.at(-1);
   await mkdir(destination, { recursive: true });
+  if (args.at(-2).endsWith('/slow.git')) await setTimeout(10_000);
   if (process.env.REPOLINT_TEST_CLONE_DELAY) await setTimeout(Number(process.env.REPOLINT_TEST_CLONE_DELAY));
   if (process.env.REPOLINT_TEST_PACK_LIMIT) {
     const pack = join(destination, 'objects', 'pack');
