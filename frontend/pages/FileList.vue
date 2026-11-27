@@ -1,6 +1,6 @@
 <script setup lang='ts'>
 import { computed, onUnmounted, ref } from 'vue';
-import { displayReport, isAiReview, isScanReport, isSetupContract, retryAfterDeadline, scanFailureMessage, type AiReview, type RepositoryFile, type ScanReport, type ScanResponse } from '../api/scan-response';
+import { displayReport, isAiReview, isScanReport, isSetupContract, retryAfterDeadline, scanFailureMessage, type AiReview, type ApiError, type RepositoryFile, type ScanReport, type ScanResponse } from '../api/scan-response';
 
 const url = ref('');
 const exampleUrl = 'https://github.com/octocat/Hello-World';
@@ -8,9 +8,8 @@ const status = ref('');
 const busy = ref(false);
 const attemptUrl = ref('');
 const scanFailed = ref(false);
-const retrySeconds = ref(0);
+const { seconds: retrySeconds, wait: waitToRetry } = retryCountdown();
 const scanDisabled = computed(() => busy.value || retrySeconds.value > 0);
-let retryTimer: number | undefined;
 const scannedUrl = ref('');
 const commit = ref<string | null>(null);
 const files = ref<RepositoryFile[]>([]);
@@ -24,6 +23,10 @@ const aiReview = ref<AiReview | null>(null);
 const aiSnapshot = ref<string | null>(null);
 const aiBusy = ref(false);
 const aiStatus = ref('');
+const aiFailed = ref(false);
+const aiSnapshotExpired = ref(false);
+const { seconds: aiRetrySeconds, wait: waitToRetryAi } = retryCountdown();
+const aiDisabled = computed(() => busy.value || aiBusy.value || aiRetrySeconds.value > 0);
 const scoreDetails = ref<HTMLDetailsElement | null>(null);
 const contract = computed(() => isSetupContract(report.value?.contract) ? report.value.contract : null);
 const contractStatuses = { resolved: '静态一致', blocked: '确认不一致', ambiguous: '存在多个候选', unknown: '无法确认' };
@@ -81,17 +84,21 @@ function scanRepository(repository: string) {
   return lookup();
 }
 
-function waitToRetry(deadline: number) {
-  window.clearInterval(retryTimer);
-  const update = () => {
-    retrySeconds.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    if (!retrySeconds.value) window.clearInterval(retryTimer);
-  };
-  update();
-  if (retrySeconds.value) retryTimer = window.setInterval(update, 250);
+function retryCountdown() {
+  const seconds = ref(0);
+  let timer: number | undefined;
+  onUnmounted(() => window.clearInterval(timer));
+  function wait(deadline: number) {
+    window.clearInterval(timer);
+    const update = () => {
+      seconds.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if (!seconds.value) window.clearInterval(timer);
+    };
+    update();
+    if (seconds.value) timer = window.setInterval(update, 250);
+  }
+  return { seconds, wait };
 }
-
-onUnmounted(() => window.clearInterval(retryTimer));
 
 async function lookup() {
   if (scanDisabled.value) return;
@@ -132,6 +139,8 @@ async function lookup() {
     report.value = nextReport;
     aiReview.value = null;
     aiStatus.value = '';
+    aiFailed.value = false;
+    aiSnapshotExpired.value = false;
     aiSnapshot.value = typeof result.aiSnapshot === 'string' ? result.aiSnapshot : null;
     status.value = !report.value ? `文件清单可用（${files.value.length} 项），但检查报告缺失或格式无效。` :
       files.value.length ? `共 ${files.value.length} 项。` : '仓库没有已提交的文件。';
@@ -145,25 +154,36 @@ async function lookup() {
 
 async function requestAiReview() {
   const token = aiSnapshot.value;
-  if (aiBusy.value || !report.value || !token || !commit.value) return;
+  if (aiDisabled.value || aiSnapshotExpired.value || !report.value || !token || !commit.value) return;
   aiBusy.value = true;
+  aiFailed.value = false;
   aiStatus.value = '正在请求 AI 复核（只发送脱敏结构化结果）…';
   try {
     const response = await fetch('/api/ai-review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
-    const result = await response.json().catch(() => null) as { aiReview?: unknown; error?: string } | null;
+    const deadline = retryAfterDeadline(response.headers.get('Retry-After'));
+    const result = await response.json().catch(() => null) as (ApiError & { aiReview?: unknown }) | null;
+    if (!response.ok && deadline !== null) waitToRetryAi(deadline);
     if (token !== aiSnapshot.value) return;
     if (!response.ok) {
-      aiStatus.value = result?.error ? `${result.error}（HTTP ${response.status}）` : `AI 服务返回 HTTP ${response.status}。`;
+      aiFailed.value = true;
+      aiSnapshotExpired.value = result?.code === 'AI_SNAPSHOT_EXPIRED' || response.status === 410;
+      aiStatus.value = aiSnapshotExpired.value ? 'AI 复核所需的扫描结果已过期，请重新扫描仓库。' :
+        typeof result?.error === 'string' && result.error ? `${result.error}（HTTP ${response.status}）` : `AI 服务返回 HTTP ${response.status}。`;
       return;
     }
     if (!isAiReview(result?.aiReview) || result.aiReview.commit !== commit.value) {
+      aiFailed.value = true;
       aiStatus.value = '未采用 AI 建议：返回结果无效或与当前提交不一致。';
       return;
     }
     aiReview.value = result.aiReview;
     aiStatus.value = 'AI 建议仅供参考，不会改变规则评分或 CI 结论。';
-  } catch { if (token === aiSnapshot.value) aiStatus.value = '无法连接 AI 复核接口。'; }
-  finally { aiBusy.value = false; }
+  } catch {
+    if (token === aiSnapshot.value) {
+      aiFailed.value = true;
+      aiStatus.value = '无法连接 AI 复核接口。';
+    }
+  } finally { aiBusy.value = false; }
 }
 </script>
 
@@ -267,8 +287,10 @@ async function requestAiReview() {
       <h2 id='ai-title'>AI 接手建议</h2>
       <p>点击后仅向已配置的 AI 服务发送检查状态、规则编号等结构化数据，不发送仓库原文、命令、路径或链接。AI 只为建议排序，不参与评分。</p>
       <p v-if='!aiSnapshot'>AI 未启用，或本次报告没有可定位的证据。</p>
-      <button v-else-if='!aiReview' type='button' :disabled='busy || aiBusy' @click='requestAiReview'>{{ aiBusy ? '复核中…' : '获取 AI 建议' }}</button>
+      <button v-else-if='aiSnapshotExpired' type='button' :disabled='scanDisabled' @click='scanRepository(scannedUrl)'>重新扫描该仓库</button>
+      <button v-else-if='!aiReview' type='button' :disabled='aiDisabled' @click='requestAiReview'>{{ aiBusy ? '复核中…' : aiFailed ? '重试 AI 复核' : '获取 AI 建议' }}</button>
       <p v-if='aiStatus' class='pixel-status' role='status'>{{ aiStatus }}</p>
+      <p v-if='aiSnapshot && !aiSnapshotExpired && !aiReview && aiRetrySeconds'>{{ aiRetrySeconds }} 秒后可手动重试 AI 复核。</p>
       <template v-if='aiReview'>
         <p>建议排序：{{ aiReview.provider === 'openai' ? 'OpenAI' : '阿里云百炼' }}</p>
         <p v-if='!aiReview.recommendations.length'>AI 未选出需要优先处理的建议；这不代表所有检查通过。</p>
