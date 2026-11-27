@@ -1,12 +1,56 @@
 <script setup lang='ts'>
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import type { ApiError, DebugRepository } from '../api/scan-response';
 
-const repositories = ref<DebugRepository[]>([]);
+const storageKey = 'repolint.debugRepositories';
+const configuredRepositories = ref<DebugRepository[]>([]);
+const savedRepositories = ref<DebugRepository[]>([]);
+const repositories = computed(() => [...configuredRepositories.value, ...savedRepositories.value.filter(saved =>
+  !configuredRepositories.value.some(configured => repositoryKey(configured.url) === repositoryKey(saved.url)))]);
+const newName = ref('');
+const newUrl = ref('');
+const addStatus = ref('');
 const url = ref('');
 const status = ref('正在加载测试仓库…');
 const raw = ref('');
 const busy = ref(false);
+
+function repositoryKey(input: string) {
+  const match = /^https:\/\/(github\.com|gitlab\.com|bitbucket\.org|gitee\.com)\/([\w.-]+(?:\/[\w.-]+)+)\/?$/i.exec(input);
+  if (!match || input.length > 2048) return null;
+  const host = match[1].toLowerCase();
+  const parts = match[2].replace(/\.git$/i, '').split('/');
+  if (host !== 'gitlab.com' && parts.length !== 2) return null;
+  if (parts.some((part, index) => part === '.' || part === '..' ||
+    !(host === 'github.com' && index === 1 ? /^[\w.-]+$/ : /^\w[\w.-]*$/).test(part))) return null;
+  const path = parts.join('/');
+  return `https://${host}/${host === 'github.com' ? path.toLowerCase() : path}`;
+}
+
+function addRepository() {
+  const name = newName.value.trim();
+  const address = newUrl.value.trim();
+  const key = repositoryKey(address);
+  if (!name || !key) {
+    addStatus.value = '请输入名称和受支持平台的 HTTPS 仓库首页链接。';
+    return;
+  }
+  if (repositories.value.some(repository => repositoryKey(repository.url) === key)) {
+    addStatus.value = '这个仓库已在列表中。';
+    return;
+  }
+  const next = [...savedRepositories.value, { name, url: address }];
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(next));
+  } catch {
+    addStatus.value = '无法保存，请检查浏览器是否允许此站点存储数据。';
+    return;
+  }
+  savedRepositories.value = next;
+  newName.value = '';
+  newUrl.value = '';
+  addStatus.value = `已添加「${name}」，可在下拉框中选择。`;
+}
 
 async function scan() {
   if (!url.value || busy.value) return;
@@ -44,16 +88,25 @@ async function loadRepositories() {
       status.value = '本地服务返回的测试仓库列表格式无效。';
       return;
     }
-    repositories.value = result;
-    status.value = result.length
+    configuredRepositories.value = result;
+    status.value = repositories.value.length
       ? '请选择要扫描的测试仓库。'
-      : '没有配置测试仓库。请添加 debug-repositories.json 后刷新页面。';
+      : '测试仓库列表为空，可在下方添加。';
   } catch {
     status.value = '未能加载本地测试仓库列表。';
   }
 }
 
-onMounted(loadRepositories);
+onMounted(() => {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
+    if (Array.isArray(saved)) savedRepositories.value = saved.filter(entry =>
+      typeof entry?.name === 'string' && entry.name.trim() && typeof entry?.url === 'string' && repositoryKey(entry.url));
+  } catch {
+    addStatus.value = '未能读取浏览器中保存的测试仓库。';
+  }
+  void loadRepositories();
+});
 </script>
 
 <template>
@@ -73,8 +126,18 @@ onMounted(loadRepositories);
         <label for='repositories'>测试仓库</label>
         <select id='repositories' v-model='url' :disabled='busy || !repositories.length' @change='scan'>
           <option value='' disabled>请选择测试仓库</option>
-          <option v-for='(repository, index) in repositories' :key='index' :value='repository.url'>{{ repository.name }}</option>
+          <option v-for='repository in repositories' :key='repository.url' :value='repository.url'>{{ repository.name }}</option>
         </select>
+        <form class='repository-form' aria-labelledby='add-repository-title' @submit.prevent='addRepository'>
+          <h2 id='add-repository-title'>添加测试仓库</h2>
+          <label for='repository-name'>显示名称</label>
+          <input id='repository-name' v-model.trim='newName' required maxlength='100'>
+          <label for='repository-url'>公开仓库 HTTPS 链接</label>
+          <input id='repository-url' v-model.trim='newUrl' type='url' required maxlength='2048' placeholder='https://github.com/owner/repo'>
+          <button type='submit'>添加到列表</button>
+          <small>仅保存在当前浏览器。</small>
+          <p v-if='addStatus' role='status'>{{ addStatus }}</p>
+        </form>
       </section>
       <section class='pixel-panel' aria-labelledby='raw-title'>
         <p class='pixel-kicker'>02 / RESPONSE</p>
@@ -92,6 +155,9 @@ onMounted(loadRepositories);
   h2, label { font-size: 1rem; font-weight: 600; }
   .panels { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); gap: 1.25rem; align-items: start; }
   select { display: block; width: 100%; margin-top: .6rem; }
+  .repository-form { display: grid; gap: .5rem; margin-top: 1.25rem; padding-top: 1rem; border-top: 1px dashed var(--pixel-dim); }
+  .repository-form input { width: 100%; min-width: 0; }
+  .repository-form p { margin: 0; }
   pre, .empty-response { margin-bottom: 0; padding: .75rem; min-height: 10rem; border: 1px solid var(--pixel-dim); background: #f1f5e8; }
   pre { max-height: 65vh; overflow: auto; white-space: pre-wrap; font-family: var(--pixel-mono); }
   @media (max-width: 42rem) { .panels { grid-template-columns: minmax(0, 1fr); } }

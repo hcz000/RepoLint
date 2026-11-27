@@ -97,6 +97,8 @@ node backend/cli/setup-cli.mjs compare --json --local . --repository <公开仓�
 
 ## 本地调试
 
+在 `/__debug` 的「添加测试仓库」中填写名称和公开仓库 HTTPS 链接，即可把它加入下拉列表。网页新增项仅保存在当前浏览器，刷新后仍可用，不会写入服务器配置文件。
+
 调试页默认提供 `octocat/Hello-World`。如需替换下拉列表，可在项目根目录创建 `debug-repositories.json`，写入自己的公开测试仓库；文件不存在或配置为空数组时仍使用内置示例：
 
 ```json
