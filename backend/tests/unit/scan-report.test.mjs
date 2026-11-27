@@ -20,6 +20,41 @@ const read = async (file, { cap, consume }) => {
 const scan = async (files, limits) => buildReport(files, await collectScanInput(files, read, limits), options);
 const codes = result => [...result.findings, ...result.limitations].map(item => item.code);
 
+test('SpinKit CSS identifiers are not credentials, but adjacent credential values still count', async () => {
+  const value = ['sk', '0123456789abcdef0123456789abcdef'].join('-');
+  const path = 'dist/style.css';
+  const result = await scan([{ path, content: [
+    ' * <div class="sk-spinner sk-spinner-double-bounce">',
+    '.sk-spinner-wave .sk-double-bounce1, .sk-double-bounce2 {',
+    '  animation: sk-waveStretchDelay 1s infinite;',
+    '}',
+    '@keyframes sk-waveStretchDelay {',
+    `  from { --api-key: "${value}"; }`,
+    '}',
+    '.sk-spinner-rotating-plane { content: "sk-spinner-rotating-plane"; }',
+    '.sk-spinner-wordpress .sk-inner-circle { transform: scale(1); }',
+  ].join('\n') }]);
+  assert.deepEqual(result.findings.filter(item => item.category === 'secrets').map(item => [item.code, item.location.line, item.location.url]), [
+    ['SEC-TOKEN', 6, sourceLink(repository, commit, path, 6)], ['SEC-TOKEN', 8, sourceLink(repository, commit, path, 8)],
+  ]);
+  assert.equal(result.coverage.complete, 1);
+  assert.ok(!JSON.stringify(result).includes(value));
+});
+
+test('web route literals are not local paths and adjacent machine paths remain visible', async () => {
+  const files = [
+    { path: 'demo.html', content: `$.modal.open('Fixture', prefix + "/form");\n$.modal.open('Fixture', prefix + "/form"); copy("/home/local/data");` },
+    { path: 'ResourcesConfig.java', content: 'registry.addResourceHandler(Constants.RESOURCE_PREFIX + "/**").addResourceLocations("file:" + Config.getProfile() + "/");' },
+    { path: 'seed.sql', content: "insert into sys_menu values('1','menu','2','3','/monitor/logininfor','fa fa-file-image-o');" },
+    { path: 'logback.xml', content: '<property name="log.path" value="/home/fixture/logs" />' },
+  ];
+  const report = await scan(files);
+  const findings = report.findings.filter(item => item.category === 'paths');
+  assert.deepEqual(findings.map(item => [item.code, item.location.path, item.location.line]), [
+    ['PATH-HARDCODED', 'demo.html', 2], ['PATH-HARDCODED', 'logback.xml', 1],
+  ]);
+});
+
 test('scans tracked CSS regardless of minification or generated directory and keeps original line numbers', async () => {
   const files = [
     { path: 'assets/main.css', content: '.hero { background: url("/assets/hero.svg"); }' },

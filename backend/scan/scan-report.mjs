@@ -3,7 +3,7 @@ import { posix } from 'node:path';
 import { adapterForRepository } from '../repository/repository-adapters.mjs';
 import { isStylesheet, priority } from './scan-input.mjs';
 
-const version = '2.6.1';
+const version = '2.6.2';
 const categories = [
   ['documentation', '接手资料完整度', 40], ['windows', 'Windows 兼容性', 15],
   ['paths', '硬编码路径', 15], ['secrets', '凭据风险', 30],
@@ -23,6 +23,8 @@ const windowsScript = /\.(?:bat|cmd|ps1|vbs)$/i;
 const testPath = /(?:^|[/.])(?:tests?|testdata|testutils|testcerts|fixtures?|spec|e2e)(?:[/.]|$)/i;
 const placeholder = /^(?:fake(?:[_-]|test|$)|example(?:[_-]|$)|sample(?:[_-]|$)|fixture(?:[_-]|$)|test[_-]?only(?:[_-]|$)|replace[_-]?me(?:[_-]|$)|your[_-]|placeholder(?:[_-]|$)|x+$)/i;
 const pathLiteral = /(?:[A-Za-z]:[\\/]+[^\s'"`<>|;,]+|\/(?:Users|home|private\/var|opt|srv)\/[^\s'"`<>|;,]+|["'`]\/(?!\/|api\/|v\d\/)[^\s'"`<>|;,]+["'`])/gi;
+const machinePrefix = /^(?:[A-Za-z]:|\/(?:Users|home|private\/var|var\/(?:home|users)|opt|srv)(?:\/|$))/i;
+const spinKitName = /\bsk-(?:spinner-(?:rotating-plane|double-bounce|wave|wandering-cubes|pulse|chasing-dots|three-bounce|circle|cube-grid|fading-circle|folding-cube|wordpress)|inner-circle|double-bounce[12]|rotatePlane|doubleBounce|waveStretchDelay|wanderingCubeMove|pulseScaleOut|chasingDotsRotate|chasingDotsBounce|threeBounceDelay|circleBounceDelay|circleFadeDelay|cubeGridScaleDelay|innerCircle|foldCubeAngle)\b(?!-)/g;
 const regexLiteralArgument = /\b(?:RegExp|re\.compile|regexp\.Compile|Regex::new)\s*\(\s*(?:r(?=["']))?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\$])*`)(?=\s*[,)]|\s*$)|\br(?:"(?=[^\S\r\n]*[\^\[])(?:\\.|[^"\\])*"|'(?=[^\S\r\n]*[\^\[])(?:\\.|[^'\\])*')/g;
 const optionalStep = line => /^(?:\s*(?:[-*+]\s|\d+\.\s))?\s*\*{0,2}(?:optional(?:\s+(?:step|setup))?|可选(?:步骤)?)\*{0,2}\s*[:：]\*{0,2}/i.test(line);
 const base = path => path.split('/').at(-1);
@@ -97,6 +99,34 @@ function workspaceArray(workspace, key) {
   if (array === undefined) return null;
   const tokens = [...array.matchAll(/"([^"\r\n]*)"|'([^'\r\n]*)'|#[^\r\n]*/g)];
   return tokens.filter(token => token[1] !== undefined || token[2] !== undefined).map(token => token[1] ?? token[2]);
+}
+
+function stylesheetSecretSource(line) {
+  const brace = line.indexOf('{');
+  if (brace !== -1) {
+    const head = line.slice(0, brace);
+    if (/^\s*(?:[.#\w][\w\s.,#>+~:*()-]*|@(?:-webkit-)?keyframes\s+[\w-]+)\s*$/.test(head)) {
+      const keyframes = /^\s*@(?:-webkit-)?keyframes\s+[\w-]+\s*$/.test(head);
+      line = head.replace(spinKitName, (name, index) => head[index - 1] === '.' || keyframes ? ' ' : name) + line.slice(brace);
+    }
+  }
+  if (/^\s*(?:\/\*|\*)/.test(line)) {
+    line = line.replace(/\bclass=(["'])([\w\s-]+)\1/g, (attribute, quote, classes) => `class=${quote}${classes.replace(spinKitName, ' ')}${quote}`);
+  }
+  return line.replace(/(^|[;{])\s*(?:-webkit-)?animation(?:-name)?\s*:\s*([\w\s.,-]+)(?=;|}|$)/g,
+    declaration => declaration.replace(spinKitName, ' '));
+}
+
+function pathSourceFor(line, path) {
+  const preserveMachinePath = (match, prefix, quote, route) => machinePrefix.test(route) ? match : prefix;
+  if (/\.html?$/i.test(path)) {
+    line = line.replace(/(\$\.modal\.open\(\s*(?:"[^"\r\n]*"|'[^'\r\n]*')\s*,\s*[\w$]+\s*\+\s*)(["'])(\/[\w./-]+)\2/g, preserveMachinePath);
+  } else if (/\.sql$/i.test(path)) {
+    line = line.replace(/(\binsert\s+into\s+sys_menu\s+values\s*\((?:\s*'[^'\r\n]*'\s*,){4}\s*)(')(\/[\w./-]+)\2/gi, preserveMachinePath);
+  } else if (/\.java$/i.test(path)) {
+    line = line.replace(/(\baddResourceHandler\(\s*[\w.]+\s*\+\s*)"\/\*\*"/g, '$1');
+  }
+  return line.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>]+/gi, ' ').replace(regexLiteralArgument, ' ');
 }
 
 function secretSignals(line, nextLine, closingLine, jsExpressions = false) {
@@ -554,7 +584,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
     const sandbox = /sandbox.*(?:profile|allowlist)/i.test(path);
     lines.forEach((line, index) => {
       if (!line) return;
-      const pathSource = line.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>]+/gi, ' ').replace(regexLiteralArgument, ' ');
+      const pathSource = pathSourceFor(line, path);
       const fixedProfile = /(?:^|\/)install\.(?:cmd|bat|ps1)$/i.test(path) && /(?:%USERPROFILE%|\$env:USERPROFILE)[\\/]AppData[\\/]/i.test(line);
       const comment = /^\s*(?:\/\/|\/\*|\*\s|#(?![!])|<!--|--\s|REM\s|::)/i.test(line);
       const use = /\b(?:path|directory|folder|dir|root|file|target|workdir|cd|open|readFile|writeFile|copy|chmod|load|chdir)\b|\b(?:file|dir|folder|root|path)\s*[:=]/i.test(line);
@@ -579,7 +609,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
           '优先使用仓库相对路径、运行环境提供的目录或可配置参数。', path, index + 1);
       }
       if (windowsScript.test(path) && /%~dp0/i.test(line)) report('paths', 'PATH-BATCH-RELATIVE', 'info', 0, '批处理脚本使用脚本目录作为相对锚点，并非硬编码个人路径。', '确认跨平台入口有等效的定位方式。', path, index + 1);
-      const signals = secretSignals(line, lines[index + 1], lines[index + 2], jsExpressions);
+      const signals = secretSignals(stylesheet ? stylesheetSecretSource(line) : line, lines[index + 1], lines[index + 2], jsExpressions);
       if (!signals.length) return;
       const key = signals.some(([kind]) => kind === 'KEY');
       const cert = !key && signals.every(([kind]) => kind === 'CERT');
