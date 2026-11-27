@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { collectScanInput, remoteReader, scanLimits } from './scan-input.mjs';
+import { collectScanInput, gitBatchReader, remoteReader, scanLimits } from './scan-input.mjs';
 import { buildReport, sourceLink } from './scan-report.mjs';
 import { repositoryError } from './repository-error.mjs';
 import { testFixtures } from './test-fixtures.mjs';
@@ -234,6 +234,20 @@ test('parallel reads keep batch order and reserve bytes before starting each fil
   assert.equal(input.bytes, 18);
   assert.deepEqual([...input.documents.keys()], files.slice(0, 4).map(file => file.path));
   assert.deepEqual(input.skipped, files.slice(4).map(({ path }) => ({ path, reason: 'budget' })));
+});
+
+test('Git batches deduplicate object reads and reject content with the wrong hash', async () => {
+  const bytes = Buffer.from('line\n');
+  const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  const entries = ['src/a.js', 'src/b.js'].map(path => ({ path, oid, size: bytes.length }));
+  const fallback = async () => { throw new Error('Unexpected fallback'); };
+  const local = gitBatchReader(async batch => {
+    assert.equal(batch.length, 1);
+    return Buffer.concat([Buffer.from(`${oid} blob ${bytes.length}\n`), bytes, Buffer.from('\n')]);
+  }, fallback);
+  assert.equal((await collectScanInput(entries, local)).documents.size, 2);
+  const corrupt = gitBatchReader(async () => Buffer.from(`${oid} blob ${bytes.length}\nwrong\n`), fallback);
+  assert.deepEqual((await collectScanInput(entries, corrupt)).skipped.map(item => item.reason), ['integrity', 'integrity']);
 });
 
 test('remote adapter reads by commit and verifies the exact Git blob without network', async () => {

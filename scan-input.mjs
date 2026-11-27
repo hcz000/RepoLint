@@ -63,6 +63,36 @@ export function remoteReader(repository, commit, fetchFile = fetch) {
   };
 }
 
+export function gitBatchReader(runBatch, fallback) {
+  const read = (entry, options) => fallback(entry, options);
+  read.batch = async (entries, cap, signal) => {
+    const local = [...new Map(entries.filter(entry => Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= cap && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.oid)).map(entry => [entry.oid, entry])).values()];
+    const blobs = new Map();
+    if (local.length) {
+      const output = await runBatch(local, signal);
+      let offset = 0;
+      for (const { oid, size } of local) {
+        const header = Buffer.from(`${oid} blob ${size}\n`);
+        const end = offset + header.length + size;
+        if (!header.equals(output.subarray(offset, offset + header.length)) || output[end] !== 10) throw new Error('Unexpected Git blob framing');
+        const bytes = output.subarray(offset + header.length, end);
+        const hash = createHash(oid.length === 64 ? 'sha256' : 'sha1').update(`blob ${size}\0`).update(bytes).digest('hex');
+        blobs.set(oid, hash === oid ? { bytes } : { reason: 'integrity' });
+        offset = end + 1;
+      }
+      if (offset !== output.length) throw new Error('Unexpected Git batch output');
+    }
+    return (entry, options) => {
+      if (entry.size > cap) return { reason: 'size' };
+      const result = blobs.get(entry.oid);
+      if (!result) return read(entry, options);
+      if (result.bytes) options.consume(result.bytes.length);
+      return result;
+    };
+  };
+  return read;
+}
+
 export async function collectScanInput(entries, read, limits = scanLimits, scanDeadline = Infinity) {
   const milliseconds = Math.max(0, Math.min(limits.milliseconds, Math.floor(scanDeadline - performance.now())));
   const deadline = performance.now() + milliseconds;
@@ -97,7 +127,12 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
       const signal = AbortSignal.timeout(time);
       attempts += batch.length;
       offset += batch.length;
-      const results = await Promise.all(batch.map(entry => inspect(entry, cap, signal)));
+      let reader = read;
+      if (read.batch) {
+        try { reader = await read.batch(batch, cap, signal); }
+        catch { reader = () => ({ reason: signal.aborted ? 'time' : 'unavailable' }); }
+      }
+      const results = await Promise.all(batch.map(entry => inspect(entry, cap, signal, reader)));
       for (const [index, result] of results.entries()) {
         const { path } = batch[index];
         bytes += result.bytes;
@@ -108,11 +143,11 @@ export async function collectScanInput(entries, read, limits = scanLimits, scanD
   }
   return { documents, skipped, bytes, limits };
 
-  async function inspect(entry, cap, signal) {
+  async function inspect(entry, cap, signal, reader) {
     let bytes = 0;
     const skip = reason => ({ bytes, reason });
     try {
-      const result = await read(entry, { cap, signal, consume: size => { bytes = Math.min(cap, bytes + size); } });
+      const result = await reader(entry, { cap, signal, consume: size => { bytes = Math.min(cap, bytes + size); } });
       if (result.reason) return skip(result.reason === 'size' && cap < limits.fileBytes ? 'budget' : result.reason);
       const data = result.bytes;
       if (data.includes(0)) return skip('binary');

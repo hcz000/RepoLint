@@ -123,13 +123,9 @@ test('accepts Gitee repository links through the file list API', async () => {
   assert.equal((await response.json()).files[0].path, 'README.md');
 });
 
-test('does not leak raw file content in the report-shaped response path', async () => {
+test('reads local Git blobs in batch without network or raw credential output', async () => {
   const { files } = testFixtures.find(item => item.id === 'tracked-dotenv');
-  const preload = `const files = ${JSON.stringify(files)};
-    globalThis.fetch = async url => {
-      const file = files.find(item => new URL(url).pathname.endsWith('/' + item.path));
-      return file ? new Response(file.content) : new Response(null, { status: 404 });
-    };`;
+  const preload = 'globalThis.fetch = async () => { throw new Error("Unexpected network request"); };';
   const { base } = await startServer({ REPOLINT_TEST_REPORT: '1', NODE_OPTIONS: `--import=data:text/javascript;base64,${Buffer.from(preload).toString('base64')}` });
   const response = await jsonRequest(base, 'https://github.com/example/fixture', true);
   assert.equal(response.status, 200);

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { repositoryError } from './repository-error.mjs';
-import { collectScanInput, remoteReader } from './scan-input.mjs';
+import { collectScanInput, gitBatchReader, remoteReader } from './scan-input.mjs';
 import { buildReport, safePath } from './scan-report.mjs';
 import { normalizeRepositoryUrl } from './repository-adapters.mjs';
 
@@ -67,7 +67,7 @@ async function listFiles(url, includeReport) {
     GIT_TERMINAL_PROMPT: '0',
     LC_ALL: 'C',
   };
-  const git = async (gitStage, args) => {
+  const git = async (gitStage, args, { stdin, signal, maxBuffer = treeBytes } = {}) => {
     const remaining = Math.floor(deadline - performance.now());
     if (remaining <= 0) throw Object.assign(new Error(), { code: 'SCAN_DEADLINE' });
     const command = run(gitCommand, [...gitPrefix, ...[
@@ -75,7 +75,11 @@ async function listFiles(url, includeReport) {
       '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=15',
       '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'fetch.unpackLimit=1',
       ...args,
-    ]], { cwd: workspace, env, timeout: remaining, maxBuffer: treeBytes, windowsHide: true });
+    ]], { cwd: workspace, env, timeout: remaining, maxBuffer, signal, encoding: stdin ? 'buffer' : 'utf8', windowsHide: true });
+    if (stdin) {
+      command.child.stdin.on('error', () => {});
+      command.child.stdin.end(stdin);
+    }
     const packDirectory = join(repository, 'objects', 'pack');
     let timer;
     let oversized = false;
@@ -121,7 +125,7 @@ async function listFiles(url, includeReport) {
   let readFailed = false;
   try {
     const clone = await git('clone', [
-      'clone', '--bare', '--depth=1', '--filter=blob:none', '--no-tags',
+      'clone', '--bare', '--depth=1', ...(includeReport ? [] : ['--filter=blob:none']), '--no-tags',
       '--no-recurse-submodules', '--template=', '--', url, repository,
     ]);
     if (clone.stderr.includes('You appear to have cloned an empty repository.')) {
@@ -131,7 +135,7 @@ async function listFiles(url, includeReport) {
     }
     const head = await git('rev-parse', ['-C', repository, 'rev-parse', '--verify', 'HEAD']);
     const commit = head.stdout.trim();
-    const { stdout } = await git('ls-tree', ['-C', repository, 'ls-tree', '-rz', '--full-tree', commit]);
+    const { stdout } = await git('ls-tree', ['-C', repository, 'ls-tree', '-rz', ...(includeReport ? ['-l'] : []), '--full-tree', commit]);
     const entries = [];
     for (let start = 0, end; start < stdout.length; start = end + 1) {
       end = stdout.indexOf('\0', start);
@@ -141,13 +145,18 @@ async function listFiles(url, includeReport) {
       const entry = stdout.slice(start, end);
       if (Buffer.byteLength(entry) > 8_192) throw Object.assign(new Error(), { code: 'FILE_LIST_TOO_LARGE' });
       const separator = entry.indexOf('\t');
-      const [mode, , oid] = entry.slice(0, separator).split(' ');
-      entries.push({ path: entry.slice(separator + 1), submodule: mode === '160000', mode, oid });
+      const [mode, , oid, size] = entry.slice(0, separator).split(/\s+/);
+      entries.push({ path: entry.slice(separator + 1), submodule: mode === '160000', mode, oid, size: /^\d+$/.test(size ?? '') ? Number(size) : null });
     }
     const files = entries.map(({ path, submodule }) => ({ path: safePath(path), submodule }));
     const result = { commit, files };
     if (includeReport) {
-      const input = await collectScanInput(entries, remoteReader(url, commit), undefined, deadline);
+      const read = gitBatchReader(async (batch, signal) => {
+        const stdin = batch.map(({ oid }) => `${oid}\n`).join('');
+        const maxBuffer = batch.reduce((sum, { size }) => sum + size + 100, 0);
+        return (await git('cat-file', ['-C', repository, 'cat-file', '--batch'], { stdin, signal, maxBuffer })).stdout;
+      }, remoteReader(url, commit));
+      const input = await collectScanInput(entries, read, undefined, deadline);
       result.report = buildReport(entries, input, { repository: url, commit });
     }
     return result;

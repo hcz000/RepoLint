@@ -12,6 +12,10 @@ const files = [
   `100644 blob ${'c'.repeat(40)}\tscripts/start.sh`,
   `160000 commit ${'d'.repeat(40)}\tvendor/fixture`,
 ].join('\0') + '\0';
+const fixtureBlobs = new Map(testFixtures.find(item => item.id === 'tracked-dotenv').files.map(({ path, content }) => {
+  const bytes = Buffer.from(content);
+  return [createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex'), { path, bytes }];
+}));
 
 if (args.includes('clone')) {
   const destination = args.at(-1);
@@ -32,11 +36,19 @@ if (args.includes('rev-parse')) {
   process.exit(0);
 }
 if (args.includes('ls-tree')) {
-  const output = process.env.REPOLINT_TEST_REPORT ? testFixtures.find(item => item.id === 'tracked-dotenv').files.map(({ path, content }) => {
-    const oid = createHash('sha1').update(`blob ${Buffer.byteLength(content)}\0`).update(content).digest('hex');
-    return `100644 blob ${oid}\t${path}\0`;
-  }).join('') : process.env.REPOLINT_TEST_TREE_LIMIT ? files.repeat(3_001) : files;
+  const output = process.env.REPOLINT_TEST_REPORT ? [...fixtureBlobs].map(([oid, { path, bytes }]) =>
+    `100644 blob ${oid} ${bytes.length}\t${path}\0`).join('') : process.env.REPOLINT_TEST_TREE_LIMIT ? files.repeat(3_001) : files;
   await new Promise(resolve => process.stdout.write(output, resolve));
+  process.exit(0);
+}
+if (args.includes('cat-file') && args.includes('--batch')) {
+  let input = '';
+  for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
+  const output = input.trim().split('\n').flatMap(oid => {
+    const { bytes } = fixtureBlobs.get(oid);
+    return [Buffer.from(`${oid} blob ${bytes.length}\n`), bytes, Buffer.from('\n')];
+  });
+  await new Promise(resolve => process.stdout.write(Buffer.concat(output), resolve));
   process.exit(0);
 }
 process.stderr.write(`unsupported fake git command: ${basename(args[0] ?? '')}\n`);
