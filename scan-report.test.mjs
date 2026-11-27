@@ -209,6 +209,49 @@ test('credential detection does not trust the data, rule or test directory name'
   assert.ok(!JSON.stringify(result).includes(value));
 });
 
+test('unquoted JavaScript environment references do not suppress literal credentials', async () => {
+  const lines = [
+    'const config = { apiKey: process.env.API_KEY };',
+    'const config = { apiKey: "process.env.API_KEY" };',
+    'const config = { apiKey: process.env.API_KEY, password: "value_1234567890" };',
+  ];
+  const result = await scan([{ path: 'app.ts', content: lines.join('\n') }, { path: 'app.yaml', content: 'apiKey: process.env.API_KEY' }]);
+  const secrets = result.findings.filter(item => item.code === 'SEC-TOKEN');
+  assert.deepEqual(secrets.map(item => [item.location.path, item.location.line]), [['app.ts', 2], ['app.ts', 3], ['app.yaml', 1]]);
+  assert.ok(!JSON.stringify(result).includes('value_1234567890'));
+});
+
+test('only standalone bounded PEM examples are exempt from private key deductions', async () => {
+  const header = '-----BEGIN ' + 'PRIVATE KEY-----';
+  const footer = '-----END ' + 'PRIVATE KEY-----';
+  for (const sample of ['<your private key>', '...']) {
+    const result = await scan([{ path: 'README.md', content: [header, sample, footer].join('\n') }]);
+    assert.ok(codes(result).includes('SEC-EXAMPLE'));
+    assert.ok(!codes(result).includes('SEC-KEY'));
+  }
+  for (const lines of [[header, '...'], [header, '...', 'U3ludGhldGljVGVzdE9ubHk=', footer], [`${header} data`, '...', footer]]) {
+    const result = await scan([{ path: 'README.md', content: lines.join('\n') }]);
+    const key = result.findings.find(item => item.code === 'SEC-KEY');
+    assert.equal(key.severity, 'critical');
+    assert.equal(key.location.line, 1);
+    assert.ok(!JSON.stringify(result).includes('U3ludGhldGljVGVzdE9ubHk='));
+  }
+});
+
+test('explicit optional Windows steps remain informational unless independently required', async () => {
+  const run = { path: 'start.cmd', content: '@echo off' };
+  const readme = content => ({ path: 'README.md', content });
+  for (const line of ['Optional: run `start.cmd`', '- **可选：**运行 `start.cmd`']) {
+    const result = await scan([run, readme(line)]);
+    assert.ok(codes(result).includes('WIN-SCRIPT'));
+    assert.ok(!codes(result).includes('WIN-02'));
+  }
+  const repeated = await scan([run, readme('Optional: run `start.cmd`\nRequired: run `start.cmd`')]);
+  assert.equal(repeated.findings.find(item => item.code === 'WIN-02').location.line, 2);
+  const required = await scan([run, readme('Optional: run `start.cmd`'), { path: 'package.json', content: '{"scripts":{"start":"./start.cmd"}}' }]);
+  assert.equal(required.findings.find(item => item.code === 'WIN-02').location.path, 'package.json');
+});
+
 test('unrelated POSIX entrypoints do not cover a required Windows startup', async () => {
   const { files } = fixtures.get('cmd-only-entry');
   const unrelated = [...files, { path: 'start.sh', content: '#!/bin/sh' }, { path: 'Makefile', content: 'lint:\n\t@echo fixture' }, { path: 'package.json', content: '{"scripts":{"dev":"vite"}}' }];
@@ -240,6 +283,36 @@ test('locks match ecosystem, directory and declared workspace membership', async
   assert.deepEqual(outside.findings.filter(item => item.code === 'DOC-LOCK').map(item => item.location.path), ['tools/web/package.json']);
   const mismatch = await scan([...workspace.slice(0, 2), { path: 'apps/web/package.json', content: '{"packageManager":"pnpm@10"}' }]);
   assert.ok(codes(mismatch).includes('DOC-LOCK'));
+});
+
+test('workspace lock checks apply matching includes and exclusions to each member', async () => {
+  const lockFindings = async files => (await scan(files)).findings.filter(item => item.code === 'DOC-LOCK').map(item => item.location.path).sort();
+  const node = ['apps/web', 'services/nested/api', 'services/legacy', 'outside'].map(directory => ({ path: `${directory}/package.json`, content: '{}' }));
+  assert.deepEqual(await lockFindings([
+    ...node, { path: 'package.json', content: '{"workspaces":["apps/*","services/**","!services/legacy","other/[ab]"]}' },
+    { path: 'package-lock.json', content: '{}' },
+  ]), ['outside/package.json', 'services/legacy/package.json']);
+  assert.deepEqual(await lockFindings([
+    ...node, { path: 'pnpm-workspace.yaml', content: 'packages:\n  - apps/*\n  - services/**\n  - "!services/legacy"' },
+    { path: 'pnpm-lock.yaml', content: 'lockfileVersion: 9' },
+  ]), ['outside/package.json', 'services/legacy/package.json']);
+  assert.deepEqual(await lockFindings([
+    { path: 'Cargo.toml', content: '[workspace]\nmembers = ["crates/*"]\nexclude = [\n  "crates/experimental", # separate project\n]\n\n[workspace.package]\nedition = "2024"' },
+    { path: 'Cargo.lock', content: 'version = 4' },
+    ...['app', 'experimental'].map(name => ({ path: `crates/${name}/Cargo.toml`, content: `[package]\nname = "${name}"` })),
+  ]), ['crates/experimental/Cargo.toml']);
+});
+
+test('regex arguments do not hide unrelated paths and extensionless READMEs are documentation', async () => {
+  const content = [
+    'const root = "/Users/fixture/app"; new RegExp("x");',
+    'const pattern = new RegExp("/Users/fixture/app");',
+    'const pattern = new RegExp("/Users/fixture/app"); const root = "/home/fixture/app";',
+    'const root = "/usr/bin/tool"; const path = "/home/fixture/app";',
+  ].join('\n');
+  const result = await scan([{ path: 'README', content: 'cd /Users/fixture/app' }, { path: 'app.js', content }]);
+  assert.deepEqual(result.findings.filter(item => item.code === 'PATH-HARDCODED').map(item => item.location.line), [1, 3, 4]);
+  assert.deepEqual(result.findings.filter(item => item.code === 'PATH-CONTEXT').map(item => item.location.path), ['README']);
 });
 
 test('only path evidence in runtime references incurs the high-risk deduction', async () => {

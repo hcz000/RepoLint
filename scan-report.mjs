@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { adapterForRepository } from './repository-adapters.mjs';
 import { priority } from './scan-input.mjs';
 
-const version = '2.2.0';
+const version = '2.3.0';
 const categories = [
   ['documentation', '接手资料完整度', 40], ['windows', 'Windows 兼容性', 15],
   ['paths', '硬编码路径', 15], ['secrets', '凭据风险', 30],
@@ -19,7 +19,8 @@ const nodeLocks = { npm: /^(?:package-lock\.json|npm-shrinkwrap\.json)$/i, pnpm:
 const windowsScript = /\.(?:bat|cmd|ps1|vbs)$/i;
 const testPath = /(?:^|[/.])(?:tests?|testdata|testutils|testcerts|fixtures?|spec|e2e)(?:[/.]|$)/i;
 const placeholder = /^(?:fake(?:[_-]|test|$)|example(?:[_-]|$)|sample(?:[_-]|$)|fixture(?:[_-]|$)|test[_-]?only(?:[_-]|$)|replace[_-]?me(?:[_-]|$)|your[_-]|placeholder(?:[_-]|$)|x+$)/i;
-const pathLiteral = /(?:[A-Za-z]:[\\/]+[^\s'"`<>|;,]+|\/(?:Users|home|private\/var|opt|srv)\/[^\s'"`<>|;,]+|["'`]\/(?!\/|api\/|v\d\/)[^\s'"`<>|;,]+["'`])/i;
+const pathLiteral = /(?:[A-Za-z]:[\\/]+[^\s'"`<>|;,]+|\/(?:Users|home|private\/var|opt|srv)\/[^\s'"`<>|;,]+|["'`]\/(?!\/|api\/|v\d\/)[^\s'"`<>|;,]+["'`])/gi;
+const regexLiteralArgument = /\b(?:RegExp|re\.compile|regexp\.Compile|Regex::new)\s*\(\s*(?:r(?=["']))?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\$])*`)(?=\s*[,)]|\s*$)|\br(?:"(?=[^\S\r\n]*[\^\[])(?:\\.|[^"\\])*"|'(?=[^\S\r\n]*[\^\[])(?:\\.|[^'\\])*')/g;
 const base = path => path.split('/').at(-1);
 const directory = path => path.slice(0, path.lastIndexOf('/') + 1);
 const normalize = path => path.replaceAll('\\', '/').replace(/^\.\//, '');
@@ -55,27 +56,65 @@ const readJson = lines => {
   try { return JSON.parse(lines.join('\n')); } catch { return null; }
 };
 
-function workspaceMember(patterns, member) {
-  if (!Array.isArray(patterns) || patterns.some(pattern => typeof pattern !== 'string' || /[!{}?\[\]]|\*\*/.test(pattern))) return false;
-  return patterns.some(pattern => {
-    const parts = normalize(pattern).replace(/\/$/, '').split('/');
-    const memberParts = member.split('/');
-    return parts.length === memberParts.length && parts.every((part, index) => part === memberParts[index] || part === '*');
-  });
+function matchWorkspacePattern(pattern, member) {
+  if (typeof pattern !== 'string') return null;
+  const parts = normalize(pattern).replace(/\/$/, '').split('/');
+  if (parts.length > 64 || parts.some(part => !part || part === '.' || part === '..' || !/^(?:[\w.-]*(?:\*[\w.-]*)?|\*\*)$/.test(part))) return null;
+  if (!pattern.includes('*')) return parts.join('/') === member;
+  const folders = member.split('/');
+  let matches = [true];
+  for (const part of parts) {
+    const next = [part === '**' && matches[0]];
+    const [prefix, suffix] = part.split('*');
+    for (const [index, folder] of folders.entries()) {
+      const visible = !folder.startsWith('.');
+      if (part === '**') next.push(matches[index + 1] || (visible && next[index]));
+      else next.push(matches[index] && (suffix === undefined ? folder === part :
+        (visible || prefix.startsWith('.')) && folder.length >= prefix.length + suffix.length && folder.startsWith(prefix) && folder.endsWith(suffix)));
+    }
+    matches = next;
+  }
+  return Boolean(matches.at(-1));
 }
 
-function secretSignals(line, nextLine) {
+function workspaceMember(patterns, member, excluded = []) {
+  if (!Array.isArray(patterns) || !Array.isArray(excluded)) return false;
+  const negated = patterns.filter(pattern => typeof pattern === 'string' && pattern.startsWith('!')).map(pattern => pattern.slice(1));
+  return patterns.some(pattern => matchWorkspacePattern(pattern, member) === true) &&
+    ![...negated, ...excluded].some(pattern => matchWorkspacePattern(pattern, member) !== false);
+}
+
+function workspaceArray(workspace, key) {
+  if (!workspace) return [];
+  const declaration = new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*`, 'm').exec(workspace);
+  if (!declaration) return [];
+  const tail = workspace.slice(declaration.index + declaration[0].length);
+  const array = /^\[((?:"[^"\r\n]*"|'[^'\r\n]*'|#[^\r\n]*|[,\s])*)\]/.exec(tail)?.[1];
+  if (array === undefined) return null;
+  const tokens = [...array.matchAll(/"([^"\r\n]*)"|'([^'\r\n]*)'|#[^\r\n]*/g)];
+  return tokens.filter(token => token[1] !== undefined || token[2] !== undefined).map(token => token[1] ?? token[2]);
+}
+
+function secretSignals(line, nextLine, closingLine, jsExpressions = false) {
   const signals = [];
-  if (/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(line)) signals.push(['KEY', /^FAKE_TEST_ONLY_NOT_A_VALID_PRIVATE_KEY$/.test(nextLine?.trim() ?? '')]);
+  const keyMarker = /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----/.exec(line);
+  if (keyMarker) {
+    const [marker, keyLabel] = keyMarker;
+    const footer = `-----END ${keyLabel}-----`;
+    const wrapped = line[keyMarker.index - 1] === '`';
+    const sample = /^(?:FAKE_TEST_ONLY_NOT_A_VALID_PRIVATE_KEY|<\s*(?:your|example|placeholder) (?:[a-z0-9]+ )*private key\s*>|\.{3}|…)$/i.test(nextLine?.trim() ?? '') &&
+      closingLine?.trim() === (wrapped ? footer + '`' : footer) && !line.slice(keyMarker.index + marker.length).trim();
+    signals.push(['KEY', Boolean(sample)]);
+  }
   if (/-----BEGIN CERTIFICATE-----/.test(line)) signals.push(['CERT', false]);
   for (const [kind, pattern] of [
     ['TOKEN', /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:AKIA|AKID)[A-Z0-9]{12,}|xox[baprs]-[A-Za-z0-9_-]{12,})\b/g],
     ['BEARER', /\bBearer[ \t]+([A-Za-z0-9._~+/=-]{12,})\b/gi],
     ['CONNECTION', /\b(?:mysql|postgres(?:ql)?|mongodb(?:\+srv)?|redis):\/\/[^\s'"`:@/]+:([^\s'"`@/]+)@/gi],
-    ['ASSIGNMENT', /\b(?:[\w-]{0,80}(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password))["']?\s*[:=]\s*["']?([A-Za-z0-9_~.+/-]{12,})/gi],
+    ['ASSIGNMENT', /\b(?:[\w-]{0,80}(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password))["']?\s*[:=]\s*(["'`]?)([A-Za-z0-9_~.+/-]{12,})/gi],
   ]) {
-    const matches = [...line.matchAll(pattern)];
-    if (matches.length) signals.push([kind, matches.every(match => placeholder.test((match[1] ?? match[0]).replace(/^(?:sk-|AKI[AD]|xox[baprs]-(?:0+-)*)/i, '')))]);
+    const matches = [...line.matchAll(pattern)].filter(match => kind !== 'ASSIGNMENT' || !jsExpressions || match[1] || !/^process\.env\.[A-Za-z_$][\w$]*$/.test(match[2]));
+    if (matches.length) signals.push([kind, matches.every(match => placeholder.test((kind === 'ASSIGNMENT' ? match[2] : match[1] ?? match[0]).replace(/^(?:sk-|AKI[AD]|xox[baprs]-(?:0+-)*)/i, '')))]);
   }
   return signals;
 }
@@ -172,10 +211,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
       if (!node && /^cargo\.toml$/i.test(base(path)) && (pathsByDirectory.get(ancestor) ?? []).some(name => lock.test(name))) {
         const cargo = documents.get(`${ancestor}Cargo.toml`);
         const workspace = cargo && !cargo.includes(null) ? /(?:^|\n)\[workspace\]\s*\n([^]*?)(?=\n\s*\[|$)/.exec(cargo.join('\n'))?.[1] : null;
-        const members = /(?:^|\n)\s*members\s*=\s*\[([^\]]*)\]/.exec(workspace ?? '')?.[1];
-        if (members && !/\bexclude\s*=/.test(workspace) && /^\s*(?:"[\w./*-]+"\s*,?\s*)+$/.test(members)) {
-          shared = workspaceMember([...members.matchAll(/"([\w./*-]+)"/g)].map(match => match[1]), member);
-        }
+        shared = workspaceMember(workspaceArray(workspace, 'members'), member, workspaceArray(workspace, 'exclude'));
       }
       if (!ancestor) break;
       ancestor = directory(ancestor.slice(0, -1));
@@ -285,6 +321,7 @@ export function buildReport(entries, input, { repository = null, commit = null }
     windowsNames.set(name, (windowsNames.get(name) ?? 0) + 1);
   }
   const references = line => line.split(/[\s`'";,|&()]+/).map(token => foldPath(token).replace(/\.$/, '')).filter(token => windowsScript.test(token));
+  const optionalStep = line => /^(?:\s*(?:[-*+]\s|\d+\.\s))?\s*\*{0,2}(?:optional(?:\s+(?:step|setup))?|可选(?:步骤)?)\*{0,2}\s*[:：]\*{0,2}/i.test(line);
   const docByScript = new Map();
   for (const [index, raw] of (readmeLines ?? []).entries()) {
     if (!raw) continue;
@@ -302,7 +339,8 @@ export function buildReport(entries, input, { repository = null, commit = null }
     const fullPath = foldPath(path);
     const fallback = fullPath !== name && windowsNames.get(name) === 1;
     const docReferences = [...docByScript.get(fullPath) ?? [], ...(fallback ? docByScript.get(name) ?? [] : [])];
-    const docIndex = docReferences[0]?.index ?? -1;
+    const requiredReferences = docReferences.filter(({ raw }) => !optionalStep(raw));
+    const docIndex = requiredReferences[0]?.index ?? -1;
     const requiredScript = requiredScripts.find(([, targets]) => targets.has(fullPath) || (fallback && targets.has(name)))?.[0];
     const scriptIndex = requiredScript ? pkg?.findIndex(line => line?.includes(`"${requiredScript}"`)) ?? -1 : -1;
     const posix = docReferences.some(({ line, raw }) => /\b(?:unix|linux|macos|posix)\b|跨平台/.test(line) && /\bor\b|或者|或/.test(line) &&
@@ -310,10 +348,11 @@ export function buildReport(entries, input, { repository = null, commit = null }
     const siblingEntry = [sibling, `${sibling}.sh`].some(candidate => documents.get(candidate)?.some(line => /^#!.*\b(?:ba|da|z|k)?sh\b/.test(line ?? '')) || (candidate.endsWith('.sh') && readable(candidate)));
     const alternatives = !requiredScript && (posix || siblingEntry);
     const psWinOnly = (documents.get(path) ?? []).some(line => /\b(?:cmd\.exe|reg\.exe|WScript|COMObject|HKLM:|HKCU:)\b|\$env:(?:APPDATA|LOCALAPPDATA)\b|[A-Za-z]:\\/i.test(line ?? ''));
-    const psPortable = /\.ps1$/i.test(path) && !psWinOnly && [...docReferences.map(item => item.line), scriptBody(requiredScript) || ''].some(line => /\bpwsh\b/i.test(line));
-    const windowsRequired = !/\.ps1$/i.test(path) || psWinOnly || [...docReferences.map(item => item.line), scriptBody(requiredScript) || ''].some(line => /\bpowershell(?:\.exe)?\b/i.test(line));
-    if (docIndex < 0 && !requiredScript && workflowScripts.has(name)) continue;
-    const conventionalEntry = /^(?:start|run|serve)\.(?:bat|cmd|vbs)$/i.test(path) && readable(path);
+    const requiredCommands = [...requiredReferences.map(item => item.line), scriptBody(requiredScript) || ''];
+    const psPortable = /\.ps1$/i.test(path) && !psWinOnly && requiredCommands.some(line => /\bpwsh\b/i.test(line));
+    const windowsRequired = !/\.ps1$/i.test(path) || psWinOnly || requiredCommands.some(line => /\bpowershell(?:\.exe)?\b/i.test(line));
+    if (!docReferences.length && !requiredScript && workflowScripts.has(name)) continue;
+    const conventionalEntry = !docReferences.length && /^(?:start|run|serve)\.(?:bat|cmd|vbs)$/i.test(path) && readable(path);
     if (!alternatives && !psPortable && windowsRequired && (docIndex >= 0 || requiredScript || conventionalEntry)) {
       const evidencePath = docIndex >= 0 ? readme.path : requiredScript ? 'package.json' : path;
       const evidenceLine = docIndex >= 0 ? docIndex + 1 : requiredScript ? scriptIndex + 1 || readable('package.json') : readable(path);
@@ -331,26 +370,31 @@ export function buildReport(entries, input, { repository = null, commit = null }
   }
   for (const [path, lines] of documents) {
     const test = testPath.test(path);
-    const doc = /\.(?:md|rst|adoc)$/i.test(path);
+    const doc = readmeName.test(base(path)) || /\.(?:md|rst|adoc)$/i.test(path);
+    const jsExpressions = /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte)$/i.test(path);
     const sandbox = /sandbox.*(?:profile|allowlist)/i.test(path);
     lines.forEach((line, index) => {
       if (!line) return;
-      const pathMatch = pathLiteral.exec(line.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>]+/gi, ''))?.[0];
-      const pathValue = pathMatch?.replace(/^["'`]/, '');
+      const pathSource = line.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>]+/gi, ' ').replace(regexLiteralArgument, ' ');
       const fixedProfile = /(?:^|\/)install\.(?:cmd|bat|ps1)$/i.test(path) && /(?:%USERPROFILE%|\$env:USERPROFILE)[\\/]AppData[\\/]/i.test(line);
       const comment = /^\s*(?:\/\/|\/\*|\*\s|#(?![!])|<!--|--\s|REM\s|::)/i.test(line);
-      const convention = /^\/(?:usr|etc|tmp|var|dev|proc|sys|bin|sbin)(?:\/|$)/i.test(pathValue ?? '') && !/^\/var\/(?:home|users)\//i.test(pathValue);
-      const parserExpression = /\b(?:RegExp|re\.compile|regexp\.Compile|Regex::new)\s*\(|\br["'](?:\^|\[)/.test(line);
-      const machinePath = /^[A-Za-z]:|^\/(?:Users|home|private\/var|var\/(?:home|users)|opt|srv)/i.test(pathValue ?? '');
       const use = /\b(?:path|directory|folder|dir|root|file|target|workdir|cd|open|readFile|writeFile|copy|chmod|load|chdir)\b|\b(?:file|dir|folder|root|path)\s*[:=]/i.test(line);
-      if (!parserExpression && (fixedProfile || (pathMatch && (machinePath || convention || use)))) {
+      let convention = false;
+      let localPath = fixedProfile;
+      for (const [match] of pathSource.matchAll(pathLiteral)) {
+        const value = match.replace(/^["'`]/, '');
+        if (/^\/(?:usr|etc|tmp|var|dev|proc|sys|bin|sbin)(?:[\/"'`]|$)/i.test(value) && !/^\/var\/(?:home|users)\//i.test(value)) convention = true;
+        else if (use || /^[A-Za-z]:|^\/(?:Users|home|private\/var|var\/(?:home|users)|opt|srv)/i.test(value)) localPath = true;
+      }
+      if (localPath || convention) {
+        convention &&= !localPath;
         const context = doc || comment || sandbox || convention || (!test && !use && !fixedProfile);
         report('paths', context ? 'PATH-CONTEXT' : test ? 'PATH-TEST' : 'PATH-HARDCODED', context ? 'info' : test ? 'low' : 'high', context ? 0 : test ? 3 : 15,
           doc || comment ? '文档或注释中包含固定路径。' : sandbox ? '沙箱白名单包含固定路径。' : convention ? '发现通用系统目录，未确认是本机绑定。' : test ? '测试文件包含固定路径。' : !use && !fixedProfile ? '发现路径字面量，未确认运行时使用。' : '运行配置或操作引用了固定本机路径或安装目录布局。',
           '优先使用仓库相对路径、运行环境提供的目录或可配置参数。', path, index + 1);
       }
       if (windowsScript.test(path) && /%~dp0/i.test(line)) report('paths', 'PATH-BATCH-RELATIVE', 'info', 0, '批处理脚本使用脚本目录作为相对锚点，并非硬编码个人路径。', '确认跨平台入口有等效的定位方式。', path, index + 1);
-      const signals = secretSignals(line, lines[index + 1]);
+      const signals = secretSignals(line, lines[index + 1], lines[index + 2], jsExpressions);
       if (!signals.length) return;
       const key = signals.some(([kind]) => kind === 'KEY');
       const cert = !key && signals.every(([kind]) => kind === 'CERT');
